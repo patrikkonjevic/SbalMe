@@ -1,0 +1,19 @@
+{
+  "name": "SbalMě",
+  "short_name": "SbalMě",
+  "description": "Chytrý balicí seznam na dovolenou",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f0fdf4",
+  "theme_color": "#10b981",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
