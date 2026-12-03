@@ -168,6 +168,40 @@
     .row { display: flex; gap: 10px; align-items: center; }
     .row > * { flex: 1; }
 
+    /* Number stepper (days) */
+    .stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 4px;
+    }
+    .stepper button {
+      width: 38px;
+      height: 38px;
+      border: none;
+      background: #fff;
+      border-radius: 9px;
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    .stepper button:active { transform: scale(0.95); }
+    .stepper input {
+      width: 68px;
+      text-align: center;
+      font-weight: 800;
+      font-size: 17px;
+      border: none;
+      background: transparent;
+      padding: 6px 4px;
+      box-shadow: none !important;
+    }
+
     /* Chips */
     .chips { display: flex; flex-wrap: wrap; gap: 7px; }
     .chip {
@@ -510,8 +544,8 @@
     // =========================================================
     // NASTAVENÍ SUPABASE (doplň své údaje z Project Settings -> API)
     // =========================================================
-    const SUPABASE_URL = 'https://nzxcgnpubmtrldahzgma.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_ONTmaq5lpo-fjChiIx0fUQ_j6RKNtHT';
+    const SUPABASE_URL = 'https://TVUJ-PROJEKT.supabase.co';
+    const SUPABASE_ANON_KEY = 'TVUJ-ANON-NEBO-PUBLISHABLE-KEY';
 
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -534,7 +568,6 @@
       activeTrip: null,
       activeItems: [],
 
-      // Draft nové cesty
       draft: {
         title: '',
         days: 4,
@@ -545,7 +578,7 @@
     };
 
     const DEFAULT_CATEGORIES = ['Před odjezdem', 'Doklady', 'Oblečení', 'Elektronika', 'Hygiena', 'Léky', 'Vybavení', 'Ostatní'];
-    const DEFAULT_TAG_GROUPS = ['Období', 'Doprava', 'Skupina', 'Aktivity', 'Ubytování', 'Ostatní'];
+    const DEFAULT_TAG_GROUPS = ['Aktivity', 'Doprava', 'Období', 'Skupina', 'Ubytování', 'Ostatní'];
 
     // =========================================================
     // POMOCNÉ FUNKCE
@@ -578,6 +611,10 @@
       document.getElementById('modalRoot').innerHTML = '';
     }
 
+    function daysLabel(n) {
+      return n === 1 ? 'den' : (n >= 2 && n <= 4) ? 'dny' : 'dní';
+    }
+
     function calcQuantity(item, days, canWash) {
       if (item.is_task) return 1;
       const d = Math.max(1, Number(days) || 1);
@@ -606,7 +643,7 @@
 
     function matchesTags(catalogItem, selectedTagIds) {
       const req = catalogItem.tag_ids || [];
-      if (req.length === 0) return true; // Bez tagu = Vždy
+      if (req.length === 0) return true;
       if (catalogItem.match_all_tags) {
         return req.every(id => selectedTagIds.includes(id));
       }
@@ -627,7 +664,19 @@
       const set = new Set(DEFAULT_CATEGORIES);
       state.catalog.forEach(i => i.category && set.add(i.category));
       state.activeItems.forEach(i => i.category && set.add(i.category));
-      return Array.from(set);
+      return Array.from(set).sort((a, b) => a.localeCompare(b, 'cs'));
+    }
+
+    function getAllTagGroups() {
+      const set = new Set(DEFAULT_TAG_GROUPS);
+      state.tags.forEach(t => t.group_name && set.add(t.group_name));
+      return Array.from(set).sort((a, b) => a.localeCompare(b, 'cs'));
+    }
+
+    function buildGroupSelectOptions(selectedGroup) {
+      const groups = getAllTagGroups();
+      return groups.map(g => `<option value="${esc(g)}" ${g === selectedGroup ? 'selected' : ''}>${esc(g)}</option>`).join('') +
+        `<option value="__new__">+ Přidat novou skupinu…</option>`;
     }
 
     // =========================================================
@@ -635,17 +684,23 @@
     // =========================================================
     async function loadAllData() {
       const [tagsRes, lugRes, catRes, tripsRes] = await Promise.all([
-        sb.from('pack_tags').select('*').order('group_name').order('name'),
+        sb.from('pack_tags').select('*'),
         sb.from('pack_luggage').select('*').order('sort_order').order('name'),
-        sb.from('pack_catalog').select('*').order('category').order('name'),
+        sb.from('pack_catalog').select('*'),
         sb.from('pack_trips').select('*').order('created_at', { ascending: false })
       ]);
 
       if (tagsRes.error) { showToast('Chyba načítání: ' + tagsRes.error.message); return; }
 
-      state.tags = tagsRes.data || [];
-      state.luggage = lugRes.data || [];
-      state.catalog = catRes.data || [];
+      state.tags = (tagsRes.data || []).sort((a, b) =>
+        a.group_name.localeCompare(b.group_name, 'cs') || a.name.localeCompare(b.name, 'cs')
+      );
+      state.luggage = (lugRes.data || []).sort((a, b) =>
+        (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'cs')
+      );
+      state.catalog = (catRes.data || []).sort((a, b) =>
+        a.category.localeCompare(b.category, 'cs') || a.name.localeCompare(b.name, 'cs')
+      );
       state.trips = tripsRes.data || [];
       state.activeTrip = state.trips.find(t => t.is_active) || null;
 
@@ -727,7 +782,6 @@
         return true;
       });
 
-      // Seskupení
       const groups = new Map();
       filtered.forEach(item => {
         const key = state.packView === 'category'
@@ -737,18 +791,17 @@
         groups.get(key).push(item);
       });
 
-      // Uvnitř každé skupiny dát nesbalené nahoru, sbalené dolů
       const statusOrder = { to_buy: 0, to_wash: 1, todo: 2, packed: 3, skipped: 4 };
       groups.forEach(arr => arr.sort((a, b) => (statusOrder[a.status] ?? 2) - (statusOrder[b.status] ?? 2) || a.name.localeCompare(b.name, 'cs')));
 
       const tripTagChips = (trip.selected_tag_ids || []).map(id => getTagName(id)).filter(Boolean)
+        .sort((a, b) => a.localeCompare(b, 'cs'))
         .map(n => `<span class="badge">${esc(n)}</span>`).join('');
 
       let listHtml = '';
       if (filtered.length === 0) {
         listHtml = `<div class="empty"><p>V tomto filtru nic není.</p></div>`;
       } else {
-        // Úkoly před odjezdem vždy první
         const sortedKeys = Array.from(groups.keys()).sort((a, b) => {
           if (a.startsWith('⚡')) return -1;
           if (b.startsWith('⚡')) return 1;
@@ -807,7 +860,7 @@
                 ${trip.is_return_mode ? `<span class="badge badge-wash">🏠 Zpátky domů</span>` : ''}
               </div>
               <div style="font-size:13px;color:var(--text-muted);margin-top:3px;">
-                ${trip.days} ${trip.days === 1 ? 'den' : trip.days < 5 ? 'dny' : 'dní'} ${trip.can_wash ? '• 🧺 Pračka' : ''}
+                ${trip.days} ${daysLabel(trip.days)} ${trip.can_wash ? '• 🧺 Pračka' : ''}
               </div>
             </div>
             <button class="btn btn-soft btn-sm" id="tripMenuBtn">⚙️ Cesta</button>
@@ -886,6 +939,9 @@
           <button class="btn btn-ghost" onclick="closeModal()">✕</button>
         </div>
         <div style="display:flex;flex-direction:column;gap:10px;">
+          <button class="btn btn-soft btn-block" id="btnEditTrip">
+            ✏️ Upravit název a parametry cesty
+          </button>
           <button class="btn btn-soft btn-block" id="btnReturnMode">
             🔄 Balím zpátky domů (odškrtnout nespotřební věci)
           </button>
@@ -897,6 +953,8 @@
           </button>
         </div>
       `);
+
+      document.getElementById('btnEditTrip').onclick = () => openEditTripModal(trip);
 
       document.getElementById('btnReturnMode').onclick = async () => {
         if (!confirm('Odškrtnout sbalené věci pro cestu zpět domů? (Úkoly a spotřební věci zůstanou vynechané.)')) return;
@@ -929,14 +987,70 @@
       };
     }
 
+    function openEditTripModal(trip) {
+      openModal(`
+        <div class="modal-head">
+          <h3>Upravit cestu</h3>
+          <button class="btn btn-ghost" onclick="closeModal()">✕</button>
+        </div>
+        <form id="editTripForm">
+          <div class="field">
+            <label class="field-label">Název cesty</label>
+            <input type="text" id="etTitle" value="${esc(trip.title)}" required />
+          </div>
+          <div class="field">
+            <label class="field-label">Délka pobytu (dny)</label>
+            <div class="stepper">
+              <button type="button" id="etDaysDec">▼</button>
+              <input type="number" id="etDays" inputmode="numeric" min="1" max="180" value="${trip.days}" />
+              <button type="button" id="etDaysInc">▲</button>
+            </div>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="etWash" ${trip.can_wash ? 'checked' : ''} />
+            <span>🧺 Možnost prát během cesty</span>
+          </label>
+          <button type="submit" class="btn btn-primary btn-block">Uložit změny</button>
+        </form>
+      `);
+
+      const dInput = document.getElementById('etDays');
+      document.getElementById('etDaysDec').onclick = () => {
+        dInput.value = Math.max(1, (parseInt(dInput.value) || 1) - 1);
+      };
+      document.getElementById('etDaysInc').onclick = () => {
+        dInput.value = Math.min(180, (parseInt(dInput.value) || 0) + 1);
+      };
+      dInput.onblur = () => {
+        const v = parseInt(dInput.value);
+        if (!v || v < 1) dInput.value = 1;
+      };
+
+      document.getElementById('editTripForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const title = document.getElementById('etTitle').value.trim() || trip.title;
+        const days = Math.max(1, parseInt(dInput.value) || 1);
+        const can_wash = document.getElementById('etWash').checked;
+        await sb.from('pack_trips').update({ title, days, can_wash }).eq('id', trip.id);
+        Object.assign(trip, { title, days, can_wash });
+        closeModal();
+        showToast('Cesta upravena');
+        render();
+      };
+    }
+
     function openTripItemModal(item) {
       const lugOpts = `<option value="">📦 Nezařazeno</option>` +
         state.luggage.map(l => `<option value="${l.id}" ${item.luggage_id === l.id ? 'selected' : ''}>${esc(l.icon + ' ' + l.name)}</option>`).join('');
 
       openModal(`
         <div class="modal-head">
-          <h3>${esc(item.name)}</h3>
+          <h3>Upravit položku</h3>
           <button class="btn btn-ghost" onclick="closeModal()">✕</button>
+        </div>
+        <div class="field">
+          <label class="field-label">Název</label>
+          <input type="text" id="editItemName" value="${esc(item.name)}" />
         </div>
         <div class="field">
           <label class="field-label">Stav položky</label>
@@ -974,6 +1088,7 @@
       document.getElementById('saveTripItemBtn').onclick = async () => {
         const lugEl = document.getElementById('editItemLug');
         const payload = {
+          name: document.getElementById('editItemName').value.trim() || item.name,
           status: chosenStatus,
           category: document.getElementById('editItemCat').value.trim() || 'Ostatní',
           luggage_id: lugEl ? (lugEl.value || null) : null
@@ -1075,7 +1190,6 @@
       const d = state.draft;
       const previewItems = state.catalog.filter(item => matchesTags(item, d.tag_ids));
 
-      // Tagy podle skupin
       const groupedTags = new Map();
       state.tags.forEach(t => {
         const g = t.group_name || 'Ostatní';
@@ -1112,10 +1226,14 @@
             <input type="text" id="newTitle" value="${esc(d.title)}" placeholder="Např. Itálie u moře, Víkend na horách..." />
           </div>
           <div class="field">
-            <label class="field-label">Délka pobytu: <strong id="daysVal">${d.days}</strong> ${d.days === 1 ? 'den' : d.days < 5 ? 'dny' : 'dní'}</label>
-            <div class="row">
-              <input type="range" id="newDaysRange" min="1" max="30" value="${Math.min(30, d.days)}" style="accent-color:var(--primary);" />
-              <input type="number" id="newDaysNum" min="1" max="180" value="${d.days}" style="max-width:74px;" />
+            <label class="field-label">Délka pobytu</label>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div class="stepper">
+                <button type="button" id="daysDecBtn" aria-label="Ubrat den">▼</button>
+                <input type="number" id="newDaysNum" inputmode="numeric" min="1" max="180" value="${d.days}" />
+                <button type="button" id="daysIncBtn" aria-label="Přidat den">▲</button>
+              </div>
+              <span id="daysWord" style="font-weight:700;color:var(--text);">${daysLabel(d.days)}</span>
             </div>
           </div>
           <label class="checkbox-row">
@@ -1142,20 +1260,35 @@
 
     function bindNewTripEvents() {
       const titleEl = document.getElementById('newTitle');
-      const rangeEl = document.getElementById('newDaysRange');
       const numEl = document.getElementById('newDaysNum');
+      const wordEl = document.getElementById('daysWord');
       const washEl = document.getElementById('newWash');
 
       titleEl.oninput = () => state.draft.title = titleEl.value;
-      const syncDays = (val) => {
-        const v = Math.max(1, parseInt(val) || 1);
-        state.draft.days = v;
-        rangeEl.value = Math.min(30, v);
-        numEl.value = v;
-        document.getElementById('daysVal').textContent = v;
+
+      const setDays = (v, updateInput = true) => {
+        const clamped = Math.min(180, Math.max(1, v));
+        state.draft.days = clamped;
+        if (updateInput) numEl.value = clamped;
+        wordEl.textContent = daysLabel(clamped);
       };
-      rangeEl.oninput = () => syncDays(rangeEl.value);
-      numEl.oninput = () => syncDays(numEl.value);
+
+      document.getElementById('daysDecBtn').onclick = () => setDays((parseInt(numEl.value) || 1) - 1);
+      document.getElementById('daysIncBtn').onclick = () => setDays((parseInt(numEl.value) || 0) + 1);
+
+      numEl.oninput = () => {
+        if (numEl.value === '') return; // dovolí smazat celé číslo
+        const parsed = parseInt(numEl.value);
+        if (!isNaN(parsed) && parsed >= 1) {
+          state.draft.days = Math.min(180, parsed);
+          wordEl.textContent = daysLabel(state.draft.days);
+        }
+      };
+      numEl.onblur = () => {
+        const parsed = parseInt(numEl.value);
+        setDays(isNaN(parsed) ? 1 : parsed, true);
+      };
+
       washEl.onchange = () => state.draft.can_wash = washEl.checked;
 
       document.querySelectorAll('[data-dtag]').forEach(btn => btn.onclick = () => {
@@ -1175,7 +1308,10 @@
       });
 
       document.getElementById('generateTripBtn').onclick = async () => {
+        const finalDays = Math.max(1, parseInt(numEl.value) || state.draft.days || 1);
+        state.draft.days = finalDays;
         const title = state.draft.title.trim() || `Cesta (${new Date().toLocaleDateString('cs-CZ')})`;
+
         if (state.activeTrip) {
           if (!confirm(`Máš rozpracovanou cestu „${state.activeTrip.title}“. Přesunout ji do historie a založit novou?`)) return;
           await sb.from('pack_trips').update({ is_active: false }).eq('id', state.activeTrip.id);
@@ -1183,7 +1319,7 @@
 
         const { data: newTrip, error } = await sb.from('pack_trips').insert({
           title,
-          days: state.draft.days,
+          days: finalDays,
           can_wash: state.draft.can_wash,
           selected_tag_ids: state.draft.tag_ids,
           selected_luggage_ids: state.draft.luggage_ids,
@@ -1200,7 +1336,7 @@
             name: item.name,
             category: item.category,
             luggage_id: item.is_task ? null : (state.draft.luggage_ids.includes(item.default_luggage_id) ? item.default_luggage_id : null),
-            quantity: calcQuantity(item, state.draft.days, state.draft.can_wash),
+            quantity: calcQuantity(item, finalDays, state.draft.can_wash),
             status: 'todo',
             is_task: item.is_task,
             is_consumable: item.is_consumable
@@ -1218,68 +1354,80 @@
     // =========================================================
     // TAB 3: KATALOG (POLOŽKY / TAGY / ZAVAZADLA)
     // =========================================================
+    function renderCatalogItemsHtml() {
+      const q = state.catalogSearch.trim().toLowerCase();
+      const list = state.catalog.filter(i =>
+        !q || i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q)
+      );
+
+      if (list.length === 0) {
+        return `
+          <div class="card empty">
+            <div class="big-ico">📋</div>
+            <h3>${q ? 'Nic nenalezeno' : 'Katalog je zatím prázdný'}</h3>
+            <p>${q ? 'Zkus jiný hledaný výraz.' : 'Klikni na zelené <strong>+</strong> vpravo dole a přidej si první položku.'}</p>
+          </div>`;
+      }
+
+      return list.map(item => {
+        const tagBadges = (item.tag_ids || []).length === 0
+          ? `<span class="badge">Vždy</span>`
+          : (item.tag_ids || []).map(id => getTagName(id)).filter(Boolean)
+              .sort((a, b) => a.localeCompare(b, 'cs'))
+              .map(n => `<span class="badge">${esc(n)}</span>`).join('') +
+            (item.match_all_tags && item.tag_ids.length > 1 ? `<span class="badge badge-task">Všechny tagy</span>` : '');
+
+        return `
+          <div class="item-row" style="cursor:pointer;" data-edit-cat="${item.id}">
+            <div class="item-main">
+              <div class="item-name">${esc(item.name)}</div>
+              <div class="item-meta">
+                <span class="badge">${esc(item.category)}</span>
+                <span class="badge">${esc(formatFormula(item))}</span>
+                ${!item.is_task && item.default_luggage_id ? `<span class="badge">${esc(getLuggageName(item.default_luggage_id))}</span>` : ''}
+                ${item.is_consumable ? `<span class="badge badge-buy">Spotřební</span>` : ''}
+                ${tagBadges}
+              </div>
+            </div>
+            <span style="color:var(--text-muted);font-size:16px;">✎</span>
+          </div>`;
+      }).join('');
+    }
+
+    function bindCatalogItemClicks() {
+      document.querySelectorAll('[data-edit-cat]').forEach(el => el.onclick = () => {
+        const item = state.catalog.find(x => x.id === el.dataset.editCat);
+        if (item) openCatalogItemModal(item);
+      });
+    }
+
     function renderCatalogTab() {
       let body = '';
       if (state.catalogSubTab === 'items') {
-        const q = state.catalogSearch.toLowerCase();
-        const list = state.catalog.filter(i => i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q));
-
         body = `
           <div class="field">
             <input type="text" id="catSearch" value="${esc(state.catalogSearch)}" placeholder="Hledat v katalogu..." />
-          </div>`;
-
-        if (list.length === 0) {
-          body += `
-            <div class="card empty">
-              <div class="big-ico">📋</div>
-              <h3>Katalog je zatím prázdný</h3>
-              <p>Klikni na zelené <strong>+</strong> vpravo dole a přidej si první položku. Nejdřív si ale klidně naklikej vlastní Tagy a Zavazadla nahoře.</p>
-            </div>`;
-        } else {
-          list.forEach(item => {
-            const tagBadges = (item.tag_ids || []).length === 0
-              ? `<span class="badge">Vždy</span>`
-              : (item.tag_ids || []).map(id => getTagName(id)).filter(Boolean).map(n => `<span class="badge">${esc(n)}</span>`).join('') +
-                (item.match_all_tags && item.tag_ids.length > 1 ? `<span class="badge badge-task">Všechny tagy</span>` : '');
-
-            body += `
-              <div class="item-row" style="cursor:pointer;" data-edit-cat="${item.id}">
-                <div class="item-main">
-                  <div class="item-name">${esc(item.name)}</div>
-                  <div class="item-meta">
-                    <span class="badge">${esc(item.category)}</span>
-                    <span class="badge">${esc(formatFormula(item))}</span>
-                    ${!item.is_task && item.default_luggage_id ? `<span class="badge">${esc(getLuggageName(item.default_luggage_id))}</span>` : ''}
-                    ${item.is_consumable ? `<span class="badge badge-buy">Spotřební</span>` : ''}
-                    ${tagBadges}
-                  </div>
-                </div>
-                <span style="color:var(--text-muted);font-size:16px;">✎</span>
-              </div>`;
-          });
-        }
+          </div>
+          <div id="catItemsList">${renderCatalogItemsHtml()}</div>`;
       } else if (state.catalogSubTab === 'tags') {
         body = `
           <div class="card">
             <form id="addTagForm">
-              <div class="row">
-                <div class="field">
-                  <label class="field-label">Skupina</label>
-                  <input type="text" id="tagGroup" value="Aktivity" list="tagGroupList" required />
-                  <datalist id="tagGroupList">${DEFAULT_TAG_GROUPS.map(g => `<option value="${g}">`).join('')}</datalist>
-                </div>
-                <div class="field">
-                  <label class="field-label">Název tagu</label>
-                  <input type="text" id="tagName" placeholder="Např. Léto, Hory..." required />
-                </div>
+              <div class="field">
+                <label class="field-label">Skupina</label>
+                <select id="tagGroupSelect">${buildGroupSelectOptions('Aktivity')}</select>
+                <input type="text" id="tagGroupNew" class="hidden" placeholder="Název nové skupiny..." style="margin-top:8px;" />
+              </div>
+              <div class="field">
+                <label class="field-label">Název tagu</label>
+                <input type="text" id="tagName" placeholder="Např. Léto, Hory..." required />
               </div>
               <button type="submit" class="btn btn-primary btn-block">+ Přidat tag</button>
             </form>
           </div>`;
 
         if (state.tags.length === 0) {
-          body += `<div class="empty"><p>Zatím žádné tagy. Přidej si např. Léto, Zima, Letadlo, Hory, Pláž...</p></div>`;
+          body += `<div class="empty"><p>Zatím žádné tagy.</p></div>`;
         } else {
           const grouped = new Map();
           state.tags.forEach(t => {
@@ -1289,10 +1437,9 @@
           grouped.forEach((arr, grp) => {
             body += `<div class="group-header"><span>${esc(grp)}</span></div><div class="chips">`;
             arr.forEach(t => {
-              body += `<span class="chip" style="display:inline-flex;align-items:center;gap:6px;">
-                ${esc(t.name)}
-                <button data-del-tag="${t.id}" style="border:none;background:none;color:var(--danger);font-weight:900;cursor:pointer;padding:0 2px;">×</button>
-              </span>`;
+              body += `<button type="button" class="chip" data-edit-tag="${t.id}" title="Klikni pro úpravu">
+                ${esc(t.name)} <span style="opacity:0.5;font-size:11px;margin-left:3px;">✎</span>
+              </button>`;
             });
             body += `</div>`;
           });
@@ -1308,7 +1455,7 @@
                 </div>
                 <div class="field">
                   <label class="field-label">Název zavazadla</label>
-                  <input type="text" id="lugName" placeholder="Např. Příruční batoh, Velký kufr, Na sebe" required />
+                  <input type="text" id="lugName" placeholder="Např. Příruční batoh, Kufr" required />
                 </div>
               </div>
               <button type="submit" class="btn btn-primary btn-block">+ Přidat zavazadlo</button>
@@ -1320,9 +1467,9 @@
         } else {
           state.luggage.forEach(l => {
             body += `
-              <div class="item-row">
+              <div class="item-row" style="cursor:pointer;" data-edit-lug="${l.id}">
                 <div class="item-main"><div class="item-name">${esc(l.icon + ' ' + l.name)}</div></div>
-                <button class="btn btn-danger btn-sm" data-del-lug="${l.id}">Smazat</button>
+                <span style="color:var(--text-muted);font-size:16px;">✎</span>
               </div>`;
           });
         }
@@ -1345,27 +1492,42 @@
       });
 
       const searchEl = document.getElementById('catSearch');
-      if (searchEl) searchEl.oninput = () => { state.catalogSearch = searchEl.value; render(); document.getElementById('catSearch')?.focus(); };
+      if (searchEl) {
+        searchEl.oninput = () => {
+          state.catalogSearch = searchEl.value;
+          document.getElementById('catItemsList').innerHTML = renderCatalogItemsHtml();
+          bindCatalogItemClicks();
+        };
+      }
+      bindCatalogItemClicks();
 
-      document.querySelectorAll('[data-edit-cat]').forEach(el => el.onclick = () => {
-        const item = state.catalog.find(x => x.id === el.dataset.editCat);
-        if (item) openCatalogItemModal(item);
-      });
+      // Přidání tagu s rozbalovacím výběrem skupiny
+      const groupSel = document.getElementById('tagGroupSelect');
+      const groupNew = document.getElementById('tagGroupNew');
+      if (groupSel && groupNew) {
+        groupSel.onchange = () => {
+          const isNew = groupSel.value === '__new__';
+          groupNew.classList.toggle('hidden', !isNew);
+          groupNew.required = isNew;
+          if (isNew) groupNew.focus();
+        };
+      }
 
       const addTagForm = document.getElementById('addTagForm');
       if (addTagForm) addTagForm.onsubmit = async (e) => {
         e.preventDefault();
-        const group_name = document.getElementById('tagGroup').value.trim() || 'Ostatní';
+        const group_name = groupSel.value === '__new__'
+          ? (groupNew.value.trim() || 'Ostatní')
+          : groupSel.value;
         const name = document.getElementById('tagName').value.trim();
         if (!name) return;
         const { error } = await sb.from('pack_tags').insert({ group_name, name });
         if (!error) { showToast('Tag přidán'); loadAllData(); }
       };
 
-      document.querySelectorAll('[data-del-tag]').forEach(b => b.onclick = async () => {
-        if (!confirm('Smazat tag?')) return;
-        await sb.from('pack_tags').delete().eq('id', b.dataset.delTag);
-        loadAllData();
+      document.querySelectorAll('[data-edit-tag]').forEach(b => b.onclick = () => {
+        const tag = state.tags.find(x => x.id === b.dataset.editTag);
+        if (tag) openEditTagModal(tag);
       });
 
       const addLugForm = document.getElementById('addLugForm');
@@ -1378,11 +1540,106 @@
         if (!error) { showToast('Zavazadlo přidáno'); loadAllData(); }
       };
 
-      document.querySelectorAll('[data-del-lug]').forEach(b => b.onclick = async () => {
-        if (!confirm('Smazat zavazadlo?')) return;
-        await sb.from('pack_luggage').delete().eq('id', b.dataset.delLug);
-        loadAllData();
+      document.querySelectorAll('[data-edit-lug]').forEach(el => el.onclick = () => {
+        const lug = state.luggage.find(x => x.id === el.dataset.editLug);
+        if (lug) openEditLuggageModal(lug);
       });
+    }
+
+    function openEditTagModal(tag) {
+      openModal(`
+        <div class="modal-head">
+          <h3>Upravit tag</h3>
+          <button class="btn btn-ghost" onclick="closeModal()">✕</button>
+        </div>
+        <form id="editTagForm">
+          <div class="field">
+            <label class="field-label">Skupina</label>
+            <select id="etgSelect">${buildGroupSelectOptions(tag.group_name)}</select>
+            <input type="text" id="etgNew" class="hidden" placeholder="Název nové skupiny..." style="margin-top:8px;" />
+          </div>
+          <div class="field">
+            <label class="field-label">Název tagu</label>
+            <input type="text" id="etgName" value="${esc(tag.name)}" required />
+          </div>
+          <div class="row" style="margin-top:16px;">
+            <button type="button" class="btn btn-danger" id="etgDelete">Smazat</button>
+            <button type="submit" class="btn btn-primary">Uložit</button>
+          </div>
+        </form>
+      `);
+
+      const sel = document.getElementById('etgSelect');
+      const inpNew = document.getElementById('etgNew');
+      sel.onchange = () => {
+        const isNew = sel.value === '__new__';
+        inpNew.classList.toggle('hidden', !isNew);
+        inpNew.required = isNew;
+        if (isNew) inpNew.focus();
+      };
+
+      document.getElementById('etgDelete').onclick = async () => {
+        if (!confirm(`Smazat tag „${tag.name}“?`)) return;
+        await sb.from('pack_tags').delete().eq('id', tag.id);
+        closeModal();
+        showToast('Tag smazán');
+        loadAllData();
+      };
+
+      document.getElementById('editTagForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const group_name = sel.value === '__new__' ? (inpNew.value.trim() || 'Ostatní') : sel.value;
+        const name = document.getElementById('etgName').value.trim();
+        if (!name) return;
+        await sb.from('pack_tags').update({ group_name, name }).eq('id', tag.id);
+        closeModal();
+        showToast('Tag upraven');
+        loadAllData();
+      };
+    }
+
+    function openEditLuggageModal(lug) {
+      openModal(`
+        <div class="modal-head">
+          <h3>Upravit zavazadlo</h3>
+          <button class="btn btn-ghost" onclick="closeModal()">✕</button>
+        </div>
+        <form id="editLugForm">
+          <div class="row">
+            <div class="field" style="max-width:74px;">
+              <label class="field-label">Ikona</label>
+              <input type="text" id="elIcon" value="${esc(lug.icon)}" required />
+            </div>
+            <div class="field">
+              <label class="field-label">Název zavazadla</label>
+              <input type="text" id="elName" value="${esc(lug.name)}" required />
+            </div>
+          </div>
+          <div class="row" style="margin-top:16px;">
+            <button type="button" class="btn btn-danger" id="elDelete">Smazat</button>
+            <button type="submit" class="btn btn-primary">Uložit</button>
+          </div>
+        </form>
+      `);
+
+      document.getElementById('elDelete').onclick = async () => {
+        if (!confirm(`Smazat zavazadlo „${lug.name}“?`)) return;
+        await sb.from('pack_luggage').delete().eq('id', lug.id);
+        closeModal();
+        showToast('Zavazadlo smazáno');
+        loadAllData();
+      };
+
+      document.getElementById('editLugForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const icon = document.getElementById('elIcon').value.trim() || '🎒';
+        const name = document.getElementById('elName').value.trim();
+        if (!name) return;
+        await sb.from('pack_luggage').update({ icon, name }).eq('id', lug.id);
+        closeModal();
+        showToast('Zavazadlo upraveno');
+        loadAllData();
+      };
     }
 
     function openCatalogItemModal(existing = null) {
@@ -1395,6 +1652,7 @@
         state.luggage.map(l => `<option value="${l.id}" ${it.default_luggage_id === l.id ? 'selected' : ''}>${esc(l.icon + ' ' + l.name)}</option>`).join('');
 
       const selectedTags = new Set(it.tag_ids || []);
+      const sortedTags = [...state.tags].sort((a, b) => a.name.localeCompare(b.name, 'cs'));
 
       openModal(`
         <div class="modal-head">
@@ -1451,8 +1709,8 @@
           <div class="field">
             <label class="field-label">Kdy se zobrazí (prázdné = Vždy)</label>
             <div class="chips" id="ciTags">
-              ${state.tags.length === 0 ? '<span style="font-size:12px;color:var(--text-muted);">Zatím nemáš žádné tagy</span>' :
-                state.tags.map(t => `<button type="button" class="chip chip-sm ${selectedTags.has(t.id) ? 'active' : ''}" data-ctag="${t.id}">${esc(t.name)}</button>`).join('')}
+              ${sortedTags.length === 0 ? '<span style="font-size:12px;color:var(--text-muted);">Zatím nemáš žádné tagy</span>' :
+                sortedTags.map(t => `<button type="button" class="chip chip-sm ${selectedTags.has(t.id) ? 'active' : ''}" data-ctag="${t.id}">${esc(t.name)}</button>`).join('')}
             </div>
           </div>
 
@@ -1529,13 +1787,14 @@
       return archived.map(t => {
         const dt = new Date(t.created_at).toLocaleDateString('cs-CZ');
         const tags = (t.selected_tag_ids || []).map(id => getTagName(id)).filter(Boolean)
+          .sort((a, b) => a.localeCompare(b, 'cs'))
           .map(n => `<span class="badge">${esc(n)}</span>`).join('');
         return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
               <div>
                 <div style="font-weight:800;font-size:16px;color:var(--text);">${esc(t.title)}</div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${dt} • ${t.days} dní ${t.can_wash ? '• 🧺 Pračka' : ''}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${dt} • ${t.days} ${daysLabel(t.days)} ${t.can_wash ? '• 🧺 Pračka' : ''}</div>
               </div>
               <button class="btn btn-soft btn-sm" data-reuse="${t.id}">♻️ Použít</button>
             </div>
@@ -1642,7 +1901,6 @@
       if (state.user) loadAllData();
     });
 
-    // Registrace Service Workeru pro PWA
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
