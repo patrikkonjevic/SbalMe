@@ -104,6 +104,26 @@
       height: 30px;
       border-radius: 8px;
     }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sync-pill {
+      border: 1px solid var(--border-strong);
+      background: #fff;
+      color: var(--text);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .sync-pill.offline { background: #fee2e2; border-color: #fecaca; color: #991b1b; }
+    .sync-pill.pending { background: var(--warn-bg); border-color: #fde68a; color: #92400e; }
 
     .container {
       max-width: 680px;
@@ -514,7 +534,10 @@
         <img src="icon.png" alt="" onerror="this.style.display='none'" />
         <span>SbalMě</span>
       </div>
-      <button class="btn btn-ghost btn-sm" id="logoutBtn" title="Odhlásit se">Odhlásit</button>
+      <div class="topbar-right">
+        <button class="sync-pill" id="syncStatusBtn" title="Stav synchronizace">🟢 Online</button>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn" title="Odhlásit se">Odhlásit</button>
+      </div>
     </header>
 
     <main class="container" id="mainContent"></main>
@@ -547,7 +570,10 @@
     const SUPABASE_URL = 'https://nzxcgnpubmtrldahzgma.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_ONTmaq5lpo-fjChiIx0fUQ_j6RKNtHT';
 
-    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
+    const CACHE_KEY = 'sbalme_cache_v1';
+    const QUEUE_KEY = 'sbalme_queue_v1';
 
     // =========================================================
     // STAV APLIKACE
@@ -555,16 +581,18 @@
     const state = {
       user: null,
       tab: 'pack',
-      catalogSubTab: 'items', // items | tags | luggage
-      packView: 'category',   // category | luggage
-      packFilter: 'all',      // all | todo | prep | skipped
+      catalogSubTab: 'items',
+      packView: 'category',
+      packFilter: 'all',
       catalogSearch: '',
       isSignUp: false,
+      isSyncing: false,
 
       tags: [],
       luggage: [],
       catalog: [],
       trips: [],
+      allTripItems: [],
       activeTrip: null,
       activeItems: [],
 
@@ -579,6 +607,167 @@
 
     const DEFAULT_CATEGORIES = ['Před odjezdem', 'Doklady', 'Oblečení', 'Elektronika', 'Hygiena', 'Léky', 'Vybavení', 'Ostatní'];
     const DEFAULT_TAG_GROUPS = ['Aktivity', 'Doprava', 'Období', 'Skupina', 'Ubytování', 'Ostatní'];
+
+    // =========================================================
+    // OFFLINE CACHE & SYNCHRONIZAČNÍ FRONTA
+    // =========================================================
+    function makeId() {
+      if (crypto && crypto.randomUUID) return crypto.randomUUID();
+      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+        const r = Math.random() * 16 | 0;
+        return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+      });
+    }
+
+    function getQueue() {
+      try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); }
+      catch { return []; }
+    }
+
+    function setQueue(q) {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+      updateSyncBadge();
+    }
+
+    function sortStateLists() {
+      state.tags.sort((a, b) => a.group_name.localeCompare(b.group_name, 'cs') || a.name.localeCompare(b.name, 'cs'));
+      state.luggage.sort((a, b) => ((a.sort_order || 0) - (b.sort_order || 0)) || a.name.localeCompare(b.name, 'cs'));
+      state.catalog.sort((a, b) => a.category.localeCompare(b.category, 'cs') || a.name.localeCompare(b.name, 'cs'));
+      state.trips.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      state.activeTrip = state.trips.find(t => t.is_active) || null;
+      state.activeItems = state.activeTrip
+        ? state.allTripItems.filter(i => i.trip_id === state.activeTrip.id)
+        : [];
+    }
+
+    function saveLocalCache() {
+      sortStateLists();
+      const snapshot = {
+        user: state.user ? { id: state.user.id, email: state.user.email } : null,
+        tags: state.tags,
+        luggage: state.luggage,
+        catalog: state.catalog,
+        trips: state.trips,
+        allTripItems: state.allTripItems
+      };
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(snapshot)); } catch {}
+    }
+
+    function loadLocalCache() {
+      try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return false;
+        const c = JSON.parse(raw);
+        state.tags = c.tags || [];
+        state.luggage = c.luggage || [];
+        state.catalog = c.catalog || [];
+        state.trips = c.trips || [];
+        state.allTripItems = c.allTripItems || [];
+        if (!state.user && c.user) state.user = c.user;
+        sortStateLists();
+        if (state.draft.luggage_ids.length === 0 && state.luggage.length > 0) {
+          state.draft.luggage_ids = state.luggage.map(l => l.id);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function updateSyncBadge() {
+      const btn = document.getElementById('syncStatusBtn');
+      if (!btn) return;
+      const pending = getQueue().length;
+      const online = navigator.onLine;
+      btn.classList.remove('offline', 'pending');
+
+      if (!online) {
+        btn.classList.add('offline');
+        btn.textContent = pending > 0 ? `🔴 Offline (${pending})` : '🔴 Offline';
+      } else if (state.isSyncing) {
+        btn.classList.add('pending');
+        btn.textContent = '🔄 Synchronizuji...';
+      } else if (pending > 0) {
+        btn.classList.add('pending');
+        btn.textContent = `🟠 Čeká ${pending} změn`;
+      } else {
+        btn.textContent = '🟢 Online';
+      }
+    }
+
+    function enqueueOp(op) {
+      const q = getQueue();
+      q.push(op);
+      setQueue(q);
+      saveLocalCache();
+      if (navigator.onLine) syncQueue(false);
+    }
+
+    async function executeOp(op) {
+      if (!sb) throw new Error('offline');
+      if (op.op === 'insert') {
+        const { error } = await sb.from(op.table).insert(op.payload);
+        if (error) throw error;
+      } else if (op.op === 'update') {
+        let q = sb.from(op.table).update(op.payload);
+        if (op.ids) q = q.in('id', op.ids);
+        else q = q.eq('id', op.id);
+        const { error } = await q;
+        if (error) throw error;
+      } else if (op.op === 'delete') {
+        const { error } = await sb.from(op.table).delete().eq('id', op.id);
+        if (error) throw error;
+      }
+    }
+
+    async function syncQueue(showFeedback = false) {
+      if (state.isSyncing || !navigator.onLine || !sb) {
+        updateSyncBadge();
+        return;
+      }
+      let q = getQueue();
+      if (q.length === 0) {
+        updateSyncBadge();
+        if (showFeedback) {
+          await loadAllData();
+          showToast('Vše je aktuální');
+        }
+        return;
+      }
+
+      state.isSyncing = true;
+      updateSyncBadge();
+
+      let syncedCount = 0;
+      while (q.length > 0) {
+        try {
+          await executeOp(q[0]);
+          q.shift();
+          syncedCount++;
+          localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+        } catch (err) {
+          // Síťová chyba -> zkusíme později, zbytek zůstává ve frontě
+          const msg = String(err?.message || err || '');
+          if (!navigator.onLine || msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('offline')) {
+            break;
+          }
+          // Jiná DB chyba (např. duplicitní ID z předchozího pokusu) -> přeskočíme problematickou operaci
+          console.warn('Sync op skipped:', q[0], err);
+          q.shift();
+          localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+        }
+      }
+
+      state.isSyncing = false;
+      updateSyncBadge();
+
+      if (q.length === 0 && syncedCount > 0) {
+        await loadAllData();
+        if (showFeedback) showToast(`Synchronizováno (${syncedCount} změn)`);
+      } else if (showFeedback && q.length > 0) {
+        showToast('Synchronizace se nezdařila, zkusím později');
+      }
+    }
 
     // =========================================================
     // POMOCNÉ FUNKCE
@@ -680,44 +869,52 @@
     }
 
     // =========================================================
-    // NAČÍTÁNÍ DAT
+    // NAČÍTÁNÍ DAT (ONLINE + OFFLINE FALLBACK)
     // =========================================================
     async function loadAllData() {
-      const [tagsRes, lugRes, catRes, tripsRes] = await Promise.all([
-        sb.from('pack_tags').select('*'),
-        sb.from('pack_luggage').select('*').order('sort_order').order('name'),
-        sb.from('pack_catalog').select('*'),
-        sb.from('pack_trips').select('*').order('created_at', { ascending: false })
-      ]);
-
-      if (tagsRes.error) { showToast('Chyba načítání: ' + tagsRes.error.message); return; }
-
-      state.tags = (tagsRes.data || []).sort((a, b) =>
-        a.group_name.localeCompare(b.group_name, 'cs') || a.name.localeCompare(b.name, 'cs')
-      );
-      state.luggage = (lugRes.data || []).sort((a, b) =>
-        (a.sort_order - b.sort_order) || a.name.localeCompare(b.name, 'cs')
-      );
-      state.catalog = (catRes.data || []).sort((a, b) =>
-        a.category.localeCompare(b.category, 'cs') || a.name.localeCompare(b.name, 'cs')
-      );
-      state.trips = tripsRes.data || [];
-      state.activeTrip = state.trips.find(t => t.is_active) || null;
-
-      if (state.draft.luggage_ids.length === 0 && state.luggage.length > 0) {
-        state.draft.luggage_ids = state.luggage.map(l => l.id);
+      updateSyncBadge();
+      if (!navigator.onLine || !sb) {
+        loadLocalCache();
+        render();
+        return;
       }
 
-      if (state.activeTrip) {
-        const { data } = await sb.from('pack_trip_items')
-          .select('*')
-          .eq('trip_id', state.activeTrip.id)
-          .order('created_at', { ascending: true });
-        state.activeItems = data || [];
-      } else {
-        state.activeItems = [];
+      // Pokud čekají neodeslané offline změny, nejdřív je odešleme, ať je nepřepíšeme starými daty ze serveru
+      if (getQueue().length > 0 && !state.isSyncing) {
+        await syncQueue(false);
+        if (getQueue().length > 0) {
+          loadLocalCache();
+          render();
+          return;
+        }
       }
 
+      try {
+        const [tagsRes, lugRes, catRes, tripsRes, itemsRes] = await Promise.all([
+          sb.from('pack_tags').select('*'),
+          sb.from('pack_luggage').select('*'),
+          sb.from('pack_catalog').select('*'),
+          sb.from('pack_trips').select('*'),
+          sb.from('pack_trip_items').select('*').order('created_at', { ascending: true })
+        ]);
+
+        if (tagsRes.error) throw tagsRes.error;
+
+        state.tags = tagsRes.data || [];
+        state.luggage = lugRes.data || [];
+        state.catalog = catRes.data || [];
+        state.trips = tripsRes.data || [];
+        state.allTripItems = itemsRes.data || [];
+
+        saveLocalCache();
+        if (state.draft.luggage_ids.length === 0 && state.luggage.length > 0) {
+          state.draft.luggage_ids = state.luggage.map(l => l.id);
+        }
+      } catch (err) {
+        loadLocalCache();
+      }
+
+      updateSyncBadge();
       render();
     }
 
@@ -905,7 +1102,7 @@
       if (tripMenuBtn) tripMenuBtn.onclick = openTripMenuModal;
 
       document.querySelectorAll('[data-action]').forEach(btn => {
-        btn.onclick = async () => {
+        btn.onclick = () => {
           const id = btn.dataset.id;
           const action = btn.dataset.action;
           const item = state.activeItems.find(x => x.id === id);
@@ -915,15 +1112,15 @@
             const nextStatus = item.status === 'packed' ? 'todo' : 'packed';
             item.status = nextStatus;
             render();
-            await sb.from('pack_trip_items').update({ status: nextStatus }).eq('id', id);
+            enqueueOp({ op: 'update', table: 'pack_trip_items', id, payload: { status: nextStatus } });
           } else if (action === 'inc') {
             item.quantity += 1;
             render();
-            await sb.from('pack_trip_items').update({ quantity: item.quantity }).eq('id', id);
+            enqueueOp({ op: 'update', table: 'pack_trip_items', id, payload: { quantity: item.quantity } });
           } else if (action === 'dec' && item.quantity > 1) {
             item.quantity -= 1;
             render();
-            await sb.from('pack_trip_items').update({ quantity: item.quantity }).eq('id', id);
+            enqueueOp({ op: 'update', table: 'pack_trip_items', id, payload: { quantity: item.quantity } });
           } else if (action === 'menu') {
             openTripItemModal(item);
           }
@@ -956,34 +1153,38 @@
 
       document.getElementById('btnEditTrip').onclick = () => openEditTripModal(trip);
 
-      document.getElementById('btnReturnMode').onclick = async () => {
+      document.getElementById('btnReturnMode').onclick = () => {
         if (!confirm('Odškrtnout sbalené věci pro cestu zpět domů? (Úkoly a spotřební věci zůstanou vynechané.)')) return;
-        const idsToReset = state.activeItems
-          .filter(i => i.status === 'packed' && !i.is_task && !i.is_consumable)
-          .map(i => i.id);
+        const toReset = state.activeItems.filter(i => i.status === 'packed' && !i.is_task && !i.is_consumable);
+        const idsToReset = toReset.map(i => i.id);
+        toReset.forEach(i => i.status = 'todo');
+        trip.is_return_mode = true;
 
         if (idsToReset.length > 0) {
-          await sb.from('pack_trip_items').update({ status: 'todo' }).in('id', idsToReset);
+          enqueueOp({ op: 'update', table: 'pack_trip_items', ids: idsToReset, payload: { status: 'todo' } });
         }
-        await sb.from('pack_trips').update({ is_return_mode: true }).eq('id', trip.id);
+        enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { is_return_mode: true } });
         closeModal();
         showToast('Přepnuto na balení zpátky domů');
-        loadAllData();
+        render();
       };
 
-      document.getElementById('btnArchiveTrip').onclick = async () => {
-        await sb.from('pack_trips').update({ is_active: false }).eq('id', trip.id);
+      document.getElementById('btnArchiveTrip').onclick = () => {
+        trip.is_active = false;
+        enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { is_active: false } });
         closeModal();
         showToast('Cesta přesunuta do historie');
-        loadAllData();
+        render();
       };
 
-      document.getElementById('btnDeleteTrip').onclick = async () => {
+      document.getElementById('btnDeleteTrip').onclick = () => {
         if (!confirm('Opravdu smazat tuto cestu?')) return;
-        await sb.from('pack_trips').delete().eq('id', trip.id);
+        state.trips = state.trips.filter(t => t.id !== trip.id);
+        state.allTripItems = state.allTripItems.filter(i => i.trip_id !== trip.id);
+        enqueueOp({ op: 'delete', table: 'pack_trips', id: trip.id });
         closeModal();
         showToast('Cesta smazána');
-        loadAllData();
+        render();
       };
     }
 
@@ -1026,13 +1227,13 @@
         if (!v || v < 1) dInput.value = 1;
       };
 
-      document.getElementById('editTripForm').onsubmit = async (e) => {
+      document.getElementById('editTripForm').onsubmit = (e) => {
         e.preventDefault();
         const title = document.getElementById('etTitle').value.trim() || trip.title;
         const days = Math.max(1, parseInt(dInput.value) || 1);
         const can_wash = document.getElementById('etWash').checked;
-        await sb.from('pack_trips').update({ title, days, can_wash }).eq('id', trip.id);
         Object.assign(trip, { title, days, can_wash });
+        enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { title, days, can_wash } });
         closeModal();
         showToast('Cesta upravena');
         render();
@@ -1085,7 +1286,7 @@
         c.classList.add('active');
       });
 
-      document.getElementById('saveTripItemBtn').onclick = async () => {
+      document.getElementById('saveTripItemBtn').onclick = () => {
         const lugEl = document.getElementById('editItemLug');
         const payload = {
           name: document.getElementById('editItemName').value.trim() || item.name,
@@ -1093,15 +1294,15 @@
           category: document.getElementById('editItemCat').value.trim() || 'Ostatní',
           luggage_id: lugEl ? (lugEl.value || null) : null
         };
-        await sb.from('pack_trip_items').update(payload).eq('id', item.id);
         Object.assign(item, payload);
+        enqueueOp({ op: 'update', table: 'pack_trip_items', id: item.id, payload });
         closeModal();
         render();
       };
 
-      document.getElementById('delTripItemBtn').onclick = async () => {
-        await sb.from('pack_trip_items').delete().eq('id', item.id);
-        state.activeItems = state.activeItems.filter(x => x.id !== item.id);
+      document.getElementById('delTripItemBtn').onclick = () => {
+        state.allTripItems = state.allTripItems.filter(x => x.id !== item.id);
+        enqueueOp({ op: 'delete', table: 'pack_trip_items', id: item.id });
         closeModal();
         render();
       };
@@ -1148,7 +1349,7 @@
         </form>
       `);
 
-      document.getElementById('quickAddForm').onsubmit = async (e) => {
+      document.getElementById('quickAddForm').onsubmit = (e) => {
         e.preventDefault();
         const name = document.getElementById('qaName').value.trim();
         const category = document.getElementById('qaCat').value.trim() || 'Ostatní';
@@ -1159,27 +1360,27 @@
 
         let catalog_item_id = null;
         if (saveCat) {
-          const { data: catData } = await sb.from('pack_catalog').insert({
-            name, category, default_luggage_id: luggage_id, is_task,
-            qty_mode: 'fixed', qty_param: quantity, tag_ids: []
-          }).select().single();
-          if (catData) {
-            catalog_item_id = catData.id;
-            state.catalog.push(catData);
-          }
+          catalog_item_id = makeId();
+          const catRow = {
+            id: catalog_item_id, name, category, default_luggage_id: luggage_id,
+            is_task, is_consumable: false, qty_mode: 'fixed', qty_param: quantity,
+            qty_extra: 0, wash_cap: null, tag_ids: [], match_all_tags: false
+          };
+          state.catalog.push(catRow);
+          enqueueOp({ op: 'insert', table: 'pack_catalog', payload: catRow });
         }
 
-        const { data: itemData, error } = await sb.from('pack_trip_items').insert({
+        const itemRow = {
+          id: makeId(),
           trip_id: state.activeTrip.id,
-          catalog_item_id, name, category, luggage_id, quantity, is_task, status: 'todo'
-        }).select().single();
-
-        if (!error && itemData) {
-          state.activeItems.push(itemData);
-          closeModal();
-          showToast('Položka přidána');
-          render();
-        }
+          catalog_item_id, name, category, luggage_id, quantity, is_task,
+          is_consumable: false, status: 'todo', created_at: new Date().toISOString()
+        };
+        state.allTripItems.push(itemRow);
+        enqueueOp({ op: 'insert', table: 'pack_trip_items', payload: itemRow });
+        closeModal();
+        showToast('Položka přidána');
+        render();
       };
     }
 
@@ -1277,7 +1478,7 @@
       document.getElementById('daysIncBtn').onclick = () => setDays((parseInt(numEl.value) || 0) + 1);
 
       numEl.oninput = () => {
-        if (numEl.value === '') return; // dovolí smazat celé číslo
+        if (numEl.value === '') return;
         const parsed = parseInt(numEl.value);
         if (!isNaN(parsed) && parsed >= 1) {
           state.draft.days = Math.min(180, parsed);
@@ -1307,31 +1508,38 @@
         render();
       });
 
-      document.getElementById('generateTripBtn').onclick = async () => {
+      document.getElementById('generateTripBtn').onclick = () => {
         const finalDays = Math.max(1, parseInt(numEl.value) || state.draft.days || 1);
         state.draft.days = finalDays;
         const title = state.draft.title.trim() || `Cesta (${new Date().toLocaleDateString('cs-CZ')})`;
 
         if (state.activeTrip) {
           if (!confirm(`Máš rozpracovanou cestu „${state.activeTrip.title}“. Přesunout ji do historie a založit novou?`)) return;
-          await sb.from('pack_trips').update({ is_active: false }).eq('id', state.activeTrip.id);
+          const oldId = state.activeTrip.id;
+          state.activeTrip.is_active = false;
+          enqueueOp({ op: 'update', table: 'pack_trips', id: oldId, payload: { is_active: false } });
         }
 
-        const { data: newTrip, error } = await sb.from('pack_trips').insert({
+        const newTripId = makeId();
+        const newTrip = {
+          id: newTripId,
           title,
           days: finalDays,
           can_wash: state.draft.can_wash,
-          selected_tag_ids: state.draft.tag_ids,
-          selected_luggage_ids: state.draft.luggage_ids,
-          is_active: true
-        }).select().single();
-
-        if (error || !newTrip) { showToast('Chyba při vytváření cesty'); return; }
+          selected_tag_ids: [...state.draft.tag_ids],
+          selected_luggage_ids: [...state.draft.luggage_ids],
+          is_active: true,
+          is_return_mode: false,
+          created_at: new Date().toISOString()
+        };
+        state.trips.unshift(newTrip);
+        enqueueOp({ op: 'insert', table: 'pack_trips', payload: newTrip });
 
         const matched = state.catalog.filter(item => matchesTags(item, state.draft.tag_ids));
         if (matched.length > 0) {
           const rows = matched.map(item => ({
-            trip_id: newTrip.id,
+            id: makeId(),
+            trip_id: newTripId,
             catalog_item_id: item.id,
             name: item.name,
             category: item.category,
@@ -1339,15 +1547,17 @@
             quantity: calcQuantity(item, finalDays, state.draft.can_wash),
             status: 'todo',
             is_task: item.is_task,
-            is_consumable: item.is_consumable
+            is_consumable: item.is_consumable,
+            created_at: new Date().toISOString()
           }));
-          await sb.from('pack_trip_items').insert(rows);
+          state.allTripItems.push(...rows);
+          enqueueOp({ op: 'insert', table: 'pack_trip_items', payload: rows });
         }
 
         state.draft.title = '';
         state.tab = 'pack';
         showToast(`Seznam vytvořen (${matched.length} položek)`);
-        await loadAllData();
+        render();
       };
     }
 
@@ -1501,7 +1711,6 @@
       }
       bindCatalogItemClicks();
 
-      // Přidání tagu s rozbalovacím výběrem skupiny
       const groupSel = document.getElementById('tagGroupSelect');
       const groupNew = document.getElementById('tagGroupNew');
       if (groupSel && groupNew) {
@@ -1514,15 +1723,18 @@
       }
 
       const addTagForm = document.getElementById('addTagForm');
-      if (addTagForm) addTagForm.onsubmit = async (e) => {
+      if (addTagForm) addTagForm.onsubmit = (e) => {
         e.preventDefault();
         const group_name = groupSel.value === '__new__'
           ? (groupNew.value.trim() || 'Ostatní')
           : groupSel.value;
         const name = document.getElementById('tagName').value.trim();
         if (!name) return;
-        const { error } = await sb.from('pack_tags').insert({ group_name, name });
-        if (!error) { showToast('Tag přidán'); loadAllData(); }
+        const row = { id: makeId(), group_name, name, sort_order: 0 };
+        state.tags.push(row);
+        enqueueOp({ op: 'insert', table: 'pack_tags', payload: row });
+        showToast('Tag přidán');
+        render();
       };
 
       document.querySelectorAll('[data-edit-tag]').forEach(b => b.onclick = () => {
@@ -1531,13 +1743,16 @@
       });
 
       const addLugForm = document.getElementById('addLugForm');
-      if (addLugForm) addLugForm.onsubmit = async (e) => {
+      if (addLugForm) addLugForm.onsubmit = (e) => {
         e.preventDefault();
         const icon = document.getElementById('lugIcon').value.trim() || '🎒';
         const name = document.getElementById('lugName').value.trim();
         if (!name) return;
-        const { error } = await sb.from('pack_luggage').insert({ icon, name });
-        if (!error) { showToast('Zavazadlo přidáno'); loadAllData(); }
+        const row = { id: makeId(), icon, name, sort_order: state.luggage.length + 1 };
+        state.luggage.push(row);
+        enqueueOp({ op: 'insert', table: 'pack_luggage', payload: row });
+        showToast('Zavazadlo přidáno');
+        render();
       };
 
       document.querySelectorAll('[data-edit-lug]').forEach(el => el.onclick = () => {
@@ -1578,23 +1793,26 @@
         if (isNew) inpNew.focus();
       };
 
-      document.getElementById('etgDelete').onclick = async () => {
+      document.getElementById('etgDelete').onclick = () => {
         if (!confirm(`Smazat tag „${tag.name}“?`)) return;
-        await sb.from('pack_tags').delete().eq('id', tag.id);
+        state.tags = state.tags.filter(t => t.id !== tag.id);
+        enqueueOp({ op: 'delete', table: 'pack_tags', id: tag.id });
         closeModal();
         showToast('Tag smazán');
-        loadAllData();
+        render();
       };
 
-      document.getElementById('editTagForm').onsubmit = async (e) => {
+      document.getElementById('editTagForm').onsubmit = (e) => {
         e.preventDefault();
         const group_name = sel.value === '__new__' ? (inpNew.value.trim() || 'Ostatní') : sel.value;
         const name = document.getElementById('etgName').value.trim();
         if (!name) return;
-        await sb.from('pack_tags').update({ group_name, name }).eq('id', tag.id);
+        tag.group_name = group_name;
+        tag.name = name;
+        enqueueOp({ op: 'update', table: 'pack_tags', id: tag.id, payload: { group_name, name } });
         closeModal();
         showToast('Tag upraven');
-        loadAllData();
+        render();
       };
     }
 
@@ -1622,23 +1840,26 @@
         </form>
       `);
 
-      document.getElementById('elDelete').onclick = async () => {
+      document.getElementById('elDelete').onclick = () => {
         if (!confirm(`Smazat zavazadlo „${lug.name}“?`)) return;
-        await sb.from('pack_luggage').delete().eq('id', lug.id);
+        state.luggage = state.luggage.filter(l => l.id !== lug.id);
+        enqueueOp({ op: 'delete', table: 'pack_luggage', id: lug.id });
         closeModal();
         showToast('Zavazadlo smazáno');
-        loadAllData();
+        render();
       };
 
-      document.getElementById('editLugForm').onsubmit = async (e) => {
+      document.getElementById('editLugForm').onsubmit = (e) => {
         e.preventDefault();
         const icon = document.getElementById('elIcon').value.trim() || '🎒';
         const name = document.getElementById('elName').value.trim();
         if (!name) return;
-        await sb.from('pack_luggage').update({ icon, name }).eq('id', lug.id);
+        lug.icon = icon;
+        lug.name = name;
+        enqueueOp({ op: 'update', table: 'pack_luggage', id: lug.id, payload: { icon, name } });
         closeModal();
         showToast('Zavazadlo upraveno');
-        loadAllData();
+        render();
       };
     }
 
@@ -1737,16 +1958,17 @@
       });
 
       if (existing) {
-        document.getElementById('ciDeleteBtn').onclick = async () => {
+        document.getElementById('ciDeleteBtn').onclick = () => {
           if (!confirm('Smazat položku z katalogu?')) return;
-          await sb.from('pack_catalog').delete().eq('id', existing.id);
+          state.catalog = state.catalog.filter(c => c.id !== existing.id);
+          enqueueOp({ op: 'delete', table: 'pack_catalog', id: existing.id });
           closeModal();
           showToast('Smazáno');
-          loadAllData();
+          render();
         };
       }
 
-      document.getElementById('catItemForm').onsubmit = async (e) => {
+      document.getElementById('catItemForm').onsubmit = (e) => {
         e.preventDefault();
         const is_task = document.getElementById('ciTask').checked;
         const washCapVal = document.getElementById('ciWashCap').value;
@@ -1765,18 +1987,21 @@
         };
 
         if (existing) {
-          await sb.from('pack_catalog').update(payload).eq('id', existing.id);
+          Object.assign(existing, payload);
+          enqueueOp({ op: 'update', table: 'pack_catalog', id: existing.id, payload });
         } else {
-          await sb.from('pack_catalog').insert(payload);
+          const row = { id: makeId(), ...payload };
+          state.catalog.push(row);
+          enqueueOp({ op: 'insert', table: 'pack_catalog', payload: row });
         }
         closeModal();
         showToast('Uloženo');
-        loadAllData();
+        render();
       };
     }
 
     // =========================================================
-    // TAB 4: HISTORIE
+    // TAB 4: HISTORIE (FUNGUJE I OFFLINE)
     // =========================================================
     function renderHistoryTab() {
       const archived = state.trips.filter(t => !t.is_active);
@@ -1822,10 +2047,13 @@
         showToast('Šablona načtena do Nové cesty');
       });
 
-      document.querySelectorAll('[data-view-hist]').forEach(b => b.onclick = async () => {
+      document.querySelectorAll('[data-view-hist]').forEach(b => b.onclick = () => {
         const t = state.trips.find(x => x.id === b.dataset.viewHist);
-        const { data } = await sb.from('pack_trip_items').select('*').eq('trip_id', t.id).neq('status', 'skipped').order('category');
-        const rows = (data || []).map(i =>
+        const items = state.allTripItems
+          .filter(i => i.trip_id === t.id && i.status !== 'skipped')
+          .sort((a, b) => a.category.localeCompare(b.category, 'cs') || a.name.localeCompare(b.name, 'cs'));
+
+        const rows = items.map(i =>
           `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);font-size:14px;">
             <span>${i.status === 'packed' ? '✅' : '⬜'} ${esc(i.name)}</span>
             <strong>${i.is_task ? 'Úkol' : i.quantity + '×'}</strong>
@@ -1841,15 +2069,18 @@
         `);
       });
 
-      document.querySelectorAll('[data-del-hist]').forEach(b => b.onclick = async () => {
+      document.querySelectorAll('[data-del-hist]').forEach(b => b.onclick = () => {
         if (!confirm('Smazat cestu z historie?')) return;
-        await sb.from('pack_trips').delete().eq('id', b.dataset.delHist);
-        loadAllData();
+        const id = b.dataset.delHist;
+        state.trips = state.trips.filter(t => t.id !== id);
+        state.allTripItems = state.allTripItems.filter(i => i.trip_id !== id);
+        enqueueOp({ op: 'delete', table: 'pack_trips', id });
+        render();
       });
     }
 
     // =========================================================
-    // NAVIGACE A AUTH
+    // NAVIGACE, AUTH A SÍŤOVÉ UDÁLOSTI
     // =========================================================
     function switchTab(tab) {
       state.tab = tab;
@@ -1865,6 +2096,14 @@
       else if (state.tab === 'catalog') openCatalogItemModal(null);
     };
 
+    document.getElementById('syncStatusBtn').onclick = () => {
+      if (!navigator.onLine) {
+        showToast('Jsi offline. Změny se uloží a odešlou po připojení.');
+      } else {
+        syncQueue(true);
+      }
+    };
+
     document.getElementById('authToggleBtn').onclick = () => {
       state.isSignUp = !state.isSignUp;
       document.getElementById('authSubmitBtn').textContent = state.isSignUp ? 'Vytvořit účet' : 'Přihlásit se';
@@ -1874,6 +2113,10 @@
 
     document.getElementById('authForm').onsubmit = async (e) => {
       e.preventDefault();
+      if (!navigator.onLine || !sb) {
+        document.getElementById('authError').textContent = 'Pro první přihlášení potřebuješ připojení k internetu.';
+        return;
+      }
       const email = document.getElementById('authEmail').value.trim();
       const password = document.getElementById('authPass').value;
       const errEl = document.getElementById('authError');
@@ -1891,15 +2134,74 @@
     };
 
     document.getElementById('logoutBtn').onclick = async () => {
-      await sb.auth.signOut();
+      if (getQueue().length > 0 && !confirm('Máš neodeslané offline změny. Opravdu se chceš odhlásit?')) return;
+      localStorage.removeItem(CACHE_KEY);
+      localStorage.removeItem(QUEUE_KEY);
+      if (sb && navigator.onLine) await sb.auth.signOut();
+      state.user = null;
+      showAppOrAuth();
     };
 
-    sb.auth.onAuthStateChange((_event, session) => {
-      state.user = session?.user || null;
-      document.getElementById('authView').classList.toggle('hidden', !!state.user);
-      document.getElementById('appView').classList.toggle('hidden', !state.user);
-      if (state.user) loadAllData();
+    function showAppOrAuth() {
+      const loggedIn = !!state.user;
+      document.getElementById('authView').classList.toggle('hidden', loggedIn);
+      document.getElementById('appView').classList.toggle('hidden', !loggedIn);
+      updateSyncBadge();
+    }
+
+    // Automatická synchronizace po obnovení připojení nebo návratu do aplikace
+    window.addEventListener('online', () => {
+      updateSyncBadge();
+      if (state.user) syncQueue(true);
     });
+    window.addEventListener('offline', () => {
+      updateSyncBadge();
+      showToast('Offline režim – změny se ukládají lokálně');
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine && state.user) {
+        syncQueue(false);
+      }
+    });
+
+    // Start aplikace (okamžitě zobrazí lokální cache, pokud existuje)
+    (async function initApp() {
+      const hasCache = loadLocalCache();
+      if (hasCache && state.user) {
+        showAppOrAuth();
+        render();
+      }
+
+      if (sb) {
+        sb.auth.onAuthStateChange((_event, session) => {
+          if (session?.user) {
+            state.user = session.user;
+            showAppOrAuth();
+            loadAllData();
+          } else if (navigator.onLine) {
+            state.user = null;
+            showAppOrAuth();
+          }
+        });
+
+        try {
+          const { data } = await sb.auth.getSession();
+          if (data?.session?.user) {
+            state.user = data.session.user;
+            showAppOrAuth();
+            loadAllData();
+          } else if (!hasCache || navigator.onLine) {
+            state.user = null;
+            showAppOrAuth();
+          }
+        } catch {
+          // Offline při startu -> zůstaneme na lokální cache
+          showAppOrAuth();
+        }
+      } else {
+        showAppOrAuth();
+      }
+    })();
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
