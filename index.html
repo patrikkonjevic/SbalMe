@@ -725,8 +725,7 @@
         updateSyncBadge();
         return;
       }
-      let q = getQueue();
-      if (q.length === 0) {
+      if (getQueue().length === 0) {
         updateSyncBadge();
         if (showFeedback) {
           await loadAllData();
@@ -738,13 +737,24 @@
       state.isSyncing = true;
       updateSyncBadge();
 
+      // Odebere první operaci z fronty. Frontu VŽDY čteme znovu z localStorage,
+      // protože během čekání na server mohly přibýt nové operace (např. položky
+      // nové cesty) – dřív se přepisovaly starou kopií fronty a ztrácely se.
+      const dropHead = () => {
+        const cur = getQueue();
+        cur.shift();
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(cur));
+      };
+
       let syncedCount = 0;
-      while (q.length > 0) {
+      let skippedCount = 0;
+      let lastError = '';
+      while (getQueue().length > 0) {
+        const op = getQueue()[0];
         try {
-          await executeOp(q[0]);
-          q.shift();
+          await executeOp(op);
+          dropHead();
           syncedCount++;
-          localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
         } catch (err) {
           // Síťová chyba -> zkusíme později, zbytek zůstává ve frontě
           const msg = String(err?.message || err || '');
@@ -752,14 +762,19 @@
             break;
           }
           // Jiná DB chyba (např. duplicitní ID z předchozího pokusu) -> přeskočíme problematickou operaci
-          console.warn('Sync op skipped:', q[0], err);
-          q.shift();
-          localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+          console.warn('Sync op skipped:', op, err);
+          skippedCount++;
+          lastError = msg;
+          dropHead();
         }
       }
+      const q = getQueue();
 
       state.isSyncing = false;
       updateSyncBadge();
+      if (skippedCount > 0) {
+        showToast(`⚠️ ${skippedCount} změn se nepodařilo uložit: ${lastError.slice(0, 80)}`);
+      }
 
       if (q.length === 0 && syncedCount > 0) {
         await loadAllData();
