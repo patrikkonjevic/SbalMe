@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/png" href="icon.png" />
   <link rel="apple-touch-icon" href="icon.png" />
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0"></script>
   <style>
     :root {
       --bg: #f0fdf4;
@@ -695,7 +695,17 @@
       }
     }
 
+    // Počítadlo lokálních změn – podle něj poznáme, že data ze serveru
+    // mezitím zastarala a nesmí přepsat to, co uživatel právě naklikal.
+    let localMutations = 0;
+
+    function isNetworkError(err) {
+      const msg = String(err?.message || err || '');
+      return !navigator.onLine || msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('offline') || msg.includes('Load failed');
+    }
+
     function enqueueOp(op) {
+      localMutations++;
       const q = getQueue();
       q.push(op);
       setQueue(q);
@@ -717,6 +727,22 @@
       } else if (op.op === 'delete') {
         const { error } = await sb.from(op.table).delete().eq('id', op.id);
         if (error) throw error;
+      } else if (op.op === 'create_trip') {
+        // Cesta + položky jako jeden celek. Upsert s ignoreDuplicates dělá
+        // opakovaný pokus po výpadku sítě bezpečným (nic se nezdvojí).
+        const opts = { onConflict: 'id', ignoreDuplicates: true };
+        const tripRes = await sb.from('pack_trips').upsert(op.trip, opts);
+        if (tripRes.error) throw tripRes.error;
+        if (op.items && op.items.length > 0) {
+          const itemsRes = await sb.from('pack_trip_items').upsert(op.items, opts);
+          if (itemsRes.error) {
+            // Chyba databáze (ne sítě) -> nenecháme na serveru prázdnou cestu
+            if (!isNetworkError(itemsRes.error)) {
+              await sb.from('pack_trips').delete().eq('id', op.trip.id);
+            }
+            throw itemsRes.error;
+          }
+        }
       }
     }
 
@@ -758,7 +784,7 @@
         } catch (err) {
           // Síťová chyba -> zkusíme později, zbytek zůstává ve frontě
           const msg = String(err?.message || err || '');
-          if (!navigator.onLine || msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('offline')) {
+          if (isNetworkError(err)) {
             break;
           }
           // Jiná DB chyba (např. duplicitní ID z předchozího pokusu) -> přeskočíme problematickou operaci
@@ -776,9 +802,13 @@
         showToast(`⚠️ ${skippedCount} změn se nepodařilo uložit: ${lastError.slice(0, 80)}`);
       }
 
-      if (q.length === 0 && syncedCount > 0) {
+      // Celá data ze serveru stahujeme jen když je to potřeba: při ručním
+      // stisku synchronizace, nebo když se nějaká změna neuložila a lokální
+      // stav se tak mohl rozejít se serverem. Běžné změny už máme lokálně.
+      if (q.length === 0 && (skippedCount > 0 || showFeedback)) {
         await loadAllData();
-        if (showFeedback) showToast(`Synchronizováno (${syncedCount} změn)`);
+        if (showFeedback && syncedCount > 0) showToast(`Synchronizováno (${syncedCount} změn)`);
+        else if (showFeedback) showToast('Vše je aktuální');
       } else if (showFeedback && q.length > 0) {
         showToast('Synchronizace se nezdařila, zkusím později');
       }
@@ -886,7 +916,17 @@
     // =========================================================
     // NAČÍTÁNÍ DAT (ONLINE + OFFLINE FALLBACK)
     // =========================================================
-    async function loadAllData() {
+    // Souběžná volání (start appky, přihlášení, synchronizace) sdílí jedno
+    // načítání, místo aby každé stahovalo všechno znovu.
+    let loadPromise = null;
+    function loadAllData() {
+      if (!loadPromise) {
+        loadPromise = doLoadAllData().finally(() => { loadPromise = null; });
+      }
+      return loadPromise;
+    }
+
+    async function doLoadAllData() {
       updateSyncBadge();
       if (!navigator.onLine || !sb) {
         loadLocalCache();
@@ -897,40 +937,79 @@
       // Pokud čekají neodeslané offline změny, nejdřív je odešleme, ať je nepřepíšeme starými daty ze serveru
       if (getQueue().length > 0 && !state.isSyncing) {
         await syncQueue(false);
-        if (getQueue().length > 0) {
-          loadLocalCache();
-          render();
-          return;
-        }
+      }
+      if (getQueue().length > 0) {
+        loadLocalCache();
+        render();
+        return;
       }
 
+      const mutationsAtStart = localMutations;
       try {
-        const [tagsRes, lugRes, catRes, tripsRes, itemsRes] = await Promise.all([
+        // Položky stahujeme jen pro aktivní cestu – historie se dotahuje
+        // až při otevření (viz loadTripItems), ať objem dat neroste s každou cestou.
+        const [tagsRes, lugRes, catRes, tripsRes] = await Promise.all([
           sb.from('pack_tags').select('*'),
           sb.from('pack_luggage').select('*'),
           sb.from('pack_catalog').select('*'),
-          sb.from('pack_trips').select('*'),
-          sb.from('pack_trip_items').select('*').order('created_at', { ascending: true })
+          sb.from('pack_trips').select('*')
         ]);
+        for (const r of [tagsRes, lugRes, catRes, tripsRes]) {
+          if (r.error) throw r.error;
+        }
 
-        if (tagsRes.error) throw tagsRes.error;
+        const activeIds = (tripsRes.data || []).filter(t => t.is_active).map(t => t.id);
+        let activeItems = [];
+        if (activeIds.length > 0) {
+          const itemsRes = await sb.from('pack_trip_items').select('*')
+            .in('trip_id', activeIds)
+            .order('created_at', { ascending: true });
+          if (itemsRes.error) throw itemsRes.error;
+          activeItems = itemsRes.data || [];
+        }
+
+        // Uživatel mezitím něco změnil -> data ze serveru jsou zastaralá,
+        // nepoužijeme je (jeho změna se právě odesílá).
+        if (localMutations !== mutationsAtStart || getQueue().length > 0) {
+          updateSyncBadge();
+          render();
+          return;
+        }
+
+        const serverTripIds = new Set((tripsRes.data || []).map(t => t.id));
+        const activeSet = new Set(activeIds);
+        // Položky archivovaných cest, které už máme v cache, si necháme
+        const keptHistoryItems = state.allTripItems.filter(i => serverTripIds.has(i.trip_id) && !activeSet.has(i.trip_id));
 
         state.tags = tagsRes.data || [];
         state.luggage = lugRes.data || [];
         state.catalog = catRes.data || [];
         state.trips = tripsRes.data || [];
-        state.allTripItems = itemsRes.data || [];
+        state.allTripItems = [...keptHistoryItems, ...activeItems];
 
         saveLocalCache();
         if (state.draft.luggage_ids.length === 0 && state.luggage.length > 0) {
           state.draft.luggage_ids = state.luggage.map(l => l.id);
         }
       } catch (err) {
+        // Chyba při načítání -> zůstáváme u lokální cache, nic nepřepisujeme
+        console.warn('Načtení dat selhalo:', err);
         loadLocalCache();
       }
 
       updateSyncBadge();
       render();
+    }
+
+    // Dotáhne položky jedné cesty (pro detail v historii)
+    async function loadTripItems(tripId) {
+      const local = state.allTripItems.filter(i => i.trip_id === tripId);
+      if (local.length > 0 || !navigator.onLine || !sb) return local;
+      const res = await sb.from('pack_trip_items').select('*').eq('trip_id', tripId);
+      if (res.error || !res.data) return local;
+      state.allTripItems.push(...res.data);
+      saveLocalCache();
+      return res.data;
     }
 
     // =========================================================
@@ -1548,9 +1627,9 @@
           created_at: new Date().toISOString()
         };
         state.trips.unshift(newTrip);
-        enqueueOp({ op: 'insert', table: 'pack_trips', payload: newTrip });
 
         const matched = state.catalog.filter(item => matchesTags(item, state.draft.tag_ids));
+        let newRows = [];
         if (matched.length > 0) {
           const rows = matched.map(item => ({
             id: makeId(),
@@ -1566,8 +1645,9 @@
             created_at: new Date().toISOString()
           }));
           state.allTripItems.push(...rows);
-          enqueueOp({ op: 'insert', table: 'pack_trip_items', payload: rows });
+          newRows = rows;
         }
+        enqueueOp({ op: 'create_trip', trip: newTrip, items: newRows });
 
         state.draft.title = '';
         state.tab = 'pack';
@@ -2062,10 +2142,11 @@
         showToast('Šablona načtena do Nové cesty');
       });
 
-      document.querySelectorAll('[data-view-hist]').forEach(b => b.onclick = () => {
+      document.querySelectorAll('[data-view-hist]').forEach(b => b.onclick = async () => {
         const t = state.trips.find(x => x.id === b.dataset.viewHist);
-        const items = state.allTripItems
-          .filter(i => i.trip_id === t.id && i.status !== 'skipped')
+        if (!t) return;
+        const items = (await loadTripItems(t.id))
+          .filter(i => i.status !== 'skipped')
           .sort((a, b) => a.category.localeCompare(b.category, 'cs') || a.name.localeCompare(b.name, 'cs'));
 
         const rows = items.map(i =>
@@ -2174,8 +2255,16 @@
       showToast('Offline režim – změny se ukládají lokálně');
     });
     document.addEventListener('visibilitychange', () => {
+      // Po návratu do appky odešleme čekající změny a dotáhneme novinky
+      // (např. z jiného zařízení) – nejvýš jednou za 30 s.
       if (document.visibilityState === 'visible' && navigator.onLine && state.user) {
-        syncQueue(false);
+        const now = Date.now();
+        if (now - (window._lastVisibleLoad || 0) > 30000) {
+          window._lastVisibleLoad = now;
+          loadAllData();
+        } else {
+          syncQueue(false);
+        }
       }
     });
 
@@ -2188,11 +2277,15 @@
       }
 
       if (sb) {
-        sb.auth.onAuthStateChange((_event, session) => {
+        sb.auth.onAuthStateChange((event, session) => {
+          // Úvodní relaci (INITIAL_SESSION) a obnovu tokenu řeší getSession níže,
+          // tady reagujeme jen na skutečné přihlášení – jinak se data stahovala dvakrát.
+          if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
           if (session?.user) {
+            const isNewLogin = state.user?.id !== session.user.id;
             state.user = session.user;
             showAppOrAuth();
-            loadAllData();
+            if (isNewLogin) loadAllData();
           } else if (navigator.onLine) {
             state.user = null;
             showAppOrAuth();
