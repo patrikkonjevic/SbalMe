@@ -1,10 +1,10 @@
-const CACHE_NAME = 'sbalme-v2';
+const CACHE_NAME = 'sbalme-v3';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './icon.png',
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0'
 ];
 
 self.addEventListener('install', (e) => {
@@ -30,16 +30,26 @@ self.addEventListener('fetch', (e) => {
   // Volání na Supabase API neposílat do cache (řeší localStorage v aplikaci)
   if (req.url.includes('supabase.co')) return;
 
-  // Network-first se zálohou do cache pro offline provoz
+  // Stale-while-revalidate: appka se otevře hned z cache a nová verze
+  // se stáhne na pozadí (projeví se při dalším otevření).
   e.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && (res.status === 200 || res.type === 'opaque')) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return res;
-      })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+      const network = fetch(req)
+        .then((res) => {
+          if (res && (res.status === 200 || res.type === 'opaque')) {
+            cache.put(req, res.clone());
+          }
+          return res;
+        })
+        .catch(() => null);
+
+      if (cached) {
+        e.waitUntil(network);
+        return cached;
+      }
+      const res = await network;
+      return res || (await cache.match('./index.html')) || Response.error();
+    })
   );
 });
