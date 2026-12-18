@@ -500,6 +500,61 @@
       z-index: 200;
       box-shadow: 0 6px 18px rgba(0,0,0,0.2);
     }
+    .toast {
+      top: auto;
+      bottom: calc(150px + env(safe-area-inset-bottom));
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      max-width: calc(100vw - 32px);
+    }
+    .toast-action {
+      border: none;
+      background: transparent;
+      color: #6ee7b7;
+      font-weight: 800;
+      font-size: 13px;
+      padding: 6px 4px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    input[type="search"] {
+      width: 100%;
+      box-sizing: border-box;
+      font-size: 16px;
+      padding: 11px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      background: #fff;
+      outline: none;
+    }
+    input[type="search"]:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15); }
+    .item-row { cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; }
+    .item-row:active { transform: scale(0.99); }
+    .lug-progress { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .lug-chip {
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .lug-chip.done { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .confirm-backdrop { align-items: center; z-index: 150; padding: 20px; }
+    .confirm-box {
+      width: 100%;
+      max-width: 380px;
+      background: #fff;
+      border-radius: 18px;
+      padding: 20px 18px 16px;
+      animation: slideUp 0.15s ease-out;
+    }
+    .confirm-box p { margin: 0 0 18px; font-size: 15px; line-height: 1.45; color: var(--text); font-weight: 600; }
+    .confirm-box .row { display: flex; gap: 10px; }
+    .confirm-box .row .btn { flex: 1; padding: 12px; }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -561,7 +616,8 @@
   </div>
 
   <div id="modalRoot"></div>
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden"><span id="toastMsg"></span><button id="toastAction" class="toast-action hidden"></button></div>
+  <div id="confirmRoot"></div>
 
   <script>
     // =========================================================
@@ -584,6 +640,7 @@
       catalogSubTab: 'items',
       packView: 'category',
       packFilter: 'all',
+      packSearch: '',
       catalogSearch: '',
       isSignUp: false,
       isSyncing: false,
@@ -823,12 +880,85 @@
       }[m]));
     }
 
-    function showToast(msg) {
+    // Toast s volitelným tlačítkem (např. "Vrátit")
+    function showToast(msg, action = null, duration = 2400) {
       const el = document.getElementById('toast');
-      el.textContent = msg;
+      const btn = document.getElementById('toastAction');
+      document.getElementById('toastMsg').textContent = msg;
+      if (action) {
+        btn.textContent = action.label;
+        btn.classList.remove('hidden');
+        btn.onclick = () => {
+          btn.onclick = null;
+          el.classList.add('hidden');
+          action.run();
+        };
+      } else {
+        btn.classList.add('hidden');
+        btn.onclick = null;
+      }
       el.classList.remove('hidden');
       clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+      window._toastTimer = setTimeout(() => el.classList.add('hidden'), action ? Math.max(duration, 5000) : duration);
+    }
+
+    // Vlastní potvrzovací okno místo systémového confirm()
+    function askConfirm(message, { okText = 'Potvrdit', danger = false } = {}) {
+      return new Promise(resolve => {
+        const root = document.getElementById('confirmRoot');
+        root.innerHTML = `
+          <div class="modal-backdrop confirm-backdrop" id="confirmBackdrop">
+            <div class="confirm-box" role="dialog" aria-modal="true">
+              <p>${esc(message)}</p>
+              <div class="row">
+                <button class="btn btn-soft" id="confirmNo">Zrušit</button>
+                <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="confirmYes">${esc(okText)}</button>
+              </div>
+            </div>
+          </div>`;
+        const done = (val) => { root.innerHTML = ''; resolve(val); };
+        document.getElementById('confirmYes').onclick = () => done(true);
+        document.getElementById('confirmNo').onclick = () => done(false);
+        document.getElementById('confirmBackdrop').onclick = (e) => {
+          if (e.target.id === 'confirmBackdrop') done(false);
+        };
+      });
+    }
+
+    // Smazání s možností vrátit: z obrazovky zmizí hned, na server se
+    // smazání odešle až po 5 s (pokud uživatel nestiskne "Vrátit").
+    const pendingDeletes = new Map();
+    function deleteWithUndo({ key, message, remove, restore, ops }) {
+      remove();
+      render();
+      const commit = () => {
+        if (!pendingDeletes.has(key)) return;
+        pendingDeletes.delete(key);
+        ops.forEach(op => enqueueOp(op));
+      };
+      const timer = setTimeout(commit, 5500);
+      pendingDeletes.set(key, { timer, commit });
+      showToast(message, {
+        label: 'Vrátit',
+        run: () => {
+          clearTimeout(timer);
+          pendingDeletes.delete(key);
+          restore();
+          render();
+        }
+      }, 5000);
+    }
+    function flushPendingDeletes() {
+      Array.from(pendingDeletes.values()).forEach(p => { clearTimeout(p.timer); p.commit(); });
+    }
+
+    function haptic(ms = 12) {
+      try { if (navigator.vibrate) navigator.vibrate(ms); } catch {}
+    }
+
+    // Hledání bez ohledu na diakritiku a velikost písmen
+    function normalize(str) {
+      return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     }
 
     function openModal(html) {
@@ -901,6 +1031,39 @@
       return Array.from(set).sort((a, b) => a.localeCompare(b, 'cs'));
     }
 
+    // Výběr kategorie jako rozbalovací seznam (stejně jako zavazadlo).
+    // Poslední volba "+ Nová kategorie…" odkryje textové pole.
+    function categoryFieldHtml(id, selected) {
+      const cats = getAllCategories();
+      const sel = selected || 'Ostatní';
+      if (!cats.includes(sel)) cats.push(sel);
+      return `
+        <select id="${id}" data-cat-select="${id}New">
+          ${cats.map(c => `<option value="${esc(c)}" ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          <option value="__new__">+ Nová kategorie…</option>
+        </select>
+        <input type="text" id="${id}New" class="hidden" placeholder="Název nové kategorie..." style="margin-top:8px;" />`;
+    }
+
+    function readCategory(id) {
+      const sel = document.getElementById(id);
+      if (!sel) return 'Ostatní';
+      if (sel.value === '__new__') {
+        return document.getElementById(id + 'New').value.trim() || 'Ostatní';
+      }
+      return sel.value || 'Ostatní';
+    }
+
+    document.addEventListener('change', (e) => {
+      const sel = e.target.closest && e.target.closest('select[data-cat-select]');
+      if (!sel) return;
+      const inp = document.getElementById(sel.dataset.catSelect);
+      const isNew = sel.value === '__new__';
+      inp.classList.toggle('hidden', !isNew);
+      inp.required = isNew;
+      if (isNew) inp.focus();
+    });
+
     function getAllTagGroups() {
       const set = new Set(DEFAULT_TAG_GROUPS);
       state.tags.forEach(t => t.group_name && set.add(t.group_name));
@@ -970,7 +1133,7 @@
 
         // Uživatel mezitím něco změnil -> data ze serveru jsou zastaralá,
         // nepoužijeme je (jeho změna se právě odesílá).
-        if (localMutations !== mutationsAtStart || getQueue().length > 0) {
+        if (localMutations !== mutationsAtStart || getQueue().length > 0 || pendingDeletes.size > 0) {
           updateSyncBadge();
           render();
           return;
@@ -1065,13 +1228,83 @@
       const totalCount = activePool.length;
       const pct = totalCount ? Math.round((packedCount / totalCount) * 100) : 0;
 
+      const tripTagChips = (trip.selected_tag_ids || []).map(id => getTagName(id)).filter(Boolean)
+        .sort((a, b) => a.localeCompare(b, 'cs'))
+        .map(n => `<span class="badge">${esc(n)}</span>`).join('');
+
+      // Postup po zavazadlech (bez úkolů a vynechaných věcí)
+      const lugStats = new Map();
+      activePool.filter(i => !i.is_task).forEach(i => {
+        const k = i.luggage_id || '';
+        if (!lugStats.has(k)) lugStats.set(k, { done: 0, total: 0 });
+        const st = lugStats.get(k);
+        st.total++;
+        if (i.status === 'packed') st.done++;
+      });
+      const lugOrder = [...state.luggage.map(l => l.id), ''];
+      const lugProgressHtml = lugStats.size === 0 ? '' : `
+        <div class="lug-progress">
+          ${lugOrder.filter(id => lugStats.has(id)).map(id => {
+            const st = lugStats.get(id);
+            const done = st.done === st.total;
+            return `<button class="lug-chip ${done ? 'done' : ''}" data-lugjump="1">${esc(getLuggageName(id || null))} ${st.done}/${st.total}${done ? ' ✓' : ''}</button>`;
+          }).join('')}
+        </div>`;
+
+      return `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+            <div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <h2 style="margin:0;font-size:20px;color:var(--text);">${esc(trip.title)}</h2>
+                ${trip.is_return_mode ? `<span class="badge badge-wash">🏠 Zpátky domů</span>` : ''}
+              </div>
+              <div style="font-size:13px;color:var(--text-muted);margin-top:3px;">
+                ${trip.days} ${daysLabel(trip.days)} ${trip.can_wash ? '• 🧺 Pračka' : ''}
+              </div>
+            </div>
+            <button class="btn btn-soft btn-sm" id="tripMenuBtn">⚙️ Cesta</button>
+          </div>
+
+          ${tripTagChips ? `<div class="chips" style="margin-top:8px;">${tripTagChips}</div>` : ''}
+
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:var(--text);">
+            <span>Sbaleno ${packedCount} z ${totalCount}</span>
+            <span>${pct} %</span>
+          </div>
+          ${lugProgressHtml}
+        </div>
+
+        <div class="segment" style="margin-bottom:10px;">
+          <button class="${state.packView === 'category' ? 'active' : ''}" data-view="category">Podle kategorií</button>
+          <button class="${state.packView === 'luggage' ? 'active' : ''}" data-view="luggage">Podle zavazadel</button>
+        </div>
+
+        <div class="chips" style="margin-bottom:8px;">
+          <button class="chip chip-sm ${state.packFilter === 'all' ? 'active' : ''}" data-filter="all">Vše (${totalCount})</button>
+          <button class="chip chip-sm ${state.packFilter === 'todo' ? 'active' : ''}" data-filter="todo">Zbývá (${totalCount - packedCount})</button>
+          <button class="chip chip-sm ${state.packFilter === 'prep' ? 'active' : ''}" data-filter="prep">Koupit / Vyprat</button>
+          <button class="chip chip-sm ${state.packFilter === 'skipped' ? 'active' : ''}" data-filter="skipped">Neberu (${state.activeItems.length - totalCount})</button>
+        </div>
+
+        <div class="field" style="margin-bottom:6px;">
+          <input type="search" id="packSearch" placeholder="🔍 Hledat v seznamu…" value="${esc(state.packSearch)}" autocomplete="off" enterkeyhint="search" />
+        </div>
+
+        <div id="packList">${renderPackListHtml()}</div>
+      `;
+    }
+
+    function renderPackListHtml() {
+      const q = normalize(state.packSearch.trim());
       const filtered = state.activeItems.filter(i => {
         if (state.packFilter === 'all') return i.status !== 'skipped';
         if (state.packFilter === 'todo') return i.status === 'todo' || i.status === 'to_buy' || i.status === 'to_wash';
         if (state.packFilter === 'prep') return i.status === 'to_buy' || i.status === 'to_wash';
         if (state.packFilter === 'skipped') return i.status === 'skipped';
         return true;
-      });
+      }).filter(i => !q || normalize(i.name).includes(q) || normalize(i.category).includes(q));
 
       const groups = new Map();
       filtered.forEach(item => {
@@ -1085,13 +1318,9 @@
       const statusOrder = { to_buy: 0, to_wash: 1, todo: 2, packed: 3, skipped: 4 };
       groups.forEach(arr => arr.sort((a, b) => (statusOrder[a.status] ?? 2) - (statusOrder[b.status] ?? 2) || a.name.localeCompare(b.name, 'cs')));
 
-      const tripTagChips = (trip.selected_tag_ids || []).map(id => getTagName(id)).filter(Boolean)
-        .sort((a, b) => a.localeCompare(b, 'cs'))
-        .map(n => `<span class="badge">${esc(n)}</span>`).join('');
-
       let listHtml = '';
       if (filtered.length === 0) {
-        listHtml = `<div class="empty"><p>V tomto filtru nic není.</p></div>`;
+        listHtml = `<div class="empty"><p>${q ? 'Nic takového v seznamu není.' : 'V tomto filtru nic není.'}</p></div>`;
       } else {
         const sortedKeys = Array.from(groups.keys()).sort((a, b) => {
           if (a.startsWith('⚡')) return -1;
@@ -1122,7 +1351,7 @@
             }
 
             listHtml += `
-              <div class="item-row ${isPacked ? 'packed' : ''}">
+              <div class="item-row ${isPacked ? 'packed' : ''}" data-row-id="${item.id}">
                 <button class="check-btn ${isPacked ? 'checked' : ''}" data-action="toggle" data-id="${item.id}">
                   ${isPacked ? '✓' : ''}
                 </button>
@@ -1142,44 +1371,7 @@
         });
       }
 
-      return `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
-            <div>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <h2 style="margin:0;font-size:20px;color:var(--text);">${esc(trip.title)}</h2>
-                ${trip.is_return_mode ? `<span class="badge badge-wash">🏠 Zpátky domů</span>` : ''}
-              </div>
-              <div style="font-size:13px;color:var(--text-muted);margin-top:3px;">
-                ${trip.days} ${daysLabel(trip.days)} ${trip.can_wash ? '• 🧺 Pračka' : ''}
-              </div>
-            </div>
-            <button class="btn btn-soft btn-sm" id="tripMenuBtn">⚙️ Cesta</button>
-          </div>
-
-          ${tripTagChips ? `<div class="chips" style="margin-top:8px;">${tripTagChips}</div>` : ''}
-
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:var(--text);">
-            <span>Sbaleno ${packedCount} z ${totalCount}</span>
-            <span>${pct} %</span>
-          </div>
-        </div>
-
-        <div class="segment" style="margin-bottom:10px;">
-          <button class="${state.packView === 'category' ? 'active' : ''}" data-view="category">Podle kategorií</button>
-          <button class="${state.packView === 'luggage' ? 'active' : ''}" data-view="luggage">Podle zavazadel</button>
-        </div>
-
-        <div class="chips" style="margin-bottom:8px;">
-          <button class="chip chip-sm ${state.packFilter === 'all' ? 'active' : ''}" data-filter="all">Vše (${totalCount})</button>
-          <button class="chip chip-sm ${state.packFilter === 'todo' ? 'active' : ''}" data-filter="todo">Zbývá (${totalCount - packedCount})</button>
-          <button class="chip chip-sm ${state.packFilter === 'prep' ? 'active' : ''}" data-filter="prep">Koupit / Vyprat</button>
-          <button class="chip chip-sm ${state.packFilter === 'skipped' ? 'active' : ''}" data-filter="skipped">Neberu (${state.activeItems.length - totalCount})</button>
-        </div>
-
-        ${listHtml}
-      `;
+      return listHtml;
     }
 
     function bindPackEvents() {
@@ -1195,8 +1387,35 @@
       const tripMenuBtn = document.getElementById('tripMenuBtn');
       if (tripMenuBtn) tripMenuBtn.onclick = openTripMenuModal;
 
-      document.querySelectorAll('[data-action]').forEach(btn => {
-        btn.onclick = () => {
+      document.querySelectorAll('[data-lugjump]').forEach(b => b.onclick = () => {
+        state.packView = 'luggage';
+        render();
+      });
+
+      // Hledání překresluje jen seznam, ať pole neztratí fokus a klávesnice nezmizí
+      const searchEl = document.getElementById('packSearch');
+      if (searchEl) searchEl.oninput = () => {
+        state.packSearch = searchEl.value;
+        document.getElementById('packList').innerHTML = renderPackListHtml();
+        bindPackListEvents();
+      };
+
+      bindPackListEvents();
+    }
+
+    function bindPackListEvents() {
+      // Ťuknutí kamkoliv na řádek = odškrtnout (kromě tlačítek počtu a menu)
+      document.querySelectorAll('[data-row-id]').forEach(row => {
+        row.onclick = (e) => {
+          if (e.target.closest('[data-action]')) return;
+          const btn = row.querySelector('[data-action="toggle"]');
+          if (btn) btn.click();
+        };
+      });
+
+      document.querySelectorAll('#packList [data-action]').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
           const id = btn.dataset.id;
           const action = btn.dataset.action;
           const item = state.activeItems.find(x => x.id === id);
@@ -1205,6 +1424,7 @@
           if (action === 'toggle') {
             const nextStatus = item.status === 'packed' ? 'todo' : 'packed';
             item.status = nextStatus;
+            haptic(nextStatus === 'packed' ? 15 : 8);
             render();
             enqueueOp({ op: 'update', table: 'pack_trip_items', id, payload: { status: nextStatus } });
           } else if (action === 'inc') {
@@ -1233,6 +1453,9 @@
           <button class="btn btn-soft btn-block" id="btnEditTrip">
             ✏️ Upravit název a parametry cesty
           </button>
+          <button class="btn btn-soft btn-block" id="btnShareTrip">
+            📤 Sdílet seznam (text)
+          </button>
           <button class="btn btn-soft btn-block" id="btnReturnMode">
             🔄 Balím zpátky domů (odškrtnout nespotřební věci)
           </button>
@@ -1246,9 +1469,10 @@
       `);
 
       document.getElementById('btnEditTrip').onclick = () => openEditTripModal(trip);
+      document.getElementById('btnShareTrip').onclick = () => { closeModal(); shareTrip(trip); };
 
-      document.getElementById('btnReturnMode').onclick = () => {
-        if (!confirm('Odškrtnout sbalené věci pro cestu zpět domů? (Úkoly a spotřební věci zůstanou vynechané.)')) return;
+      document.getElementById('btnReturnMode').onclick = async () => {
+        if (!await askConfirm('Odškrtnout sbalené věci pro cestu zpět domů? Úkoly a spotřební věci zůstanou vynechané.', { okText: 'Odškrtnout' })) return;
         const toReset = state.activeItems.filter(i => i.status === 'packed' && !i.is_task && !i.is_consumable);
         const idsToReset = toReset.map(i => i.id);
         toReset.forEach(i => i.status = 'todo');
@@ -1259,8 +1483,19 @@
         }
         enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { is_return_mode: true } });
         closeModal();
-        showToast('Přepnuto na balení zpátky domů');
         render();
+        showToast('Přepnuto na balení zpátky domů', {
+          label: 'Vrátit',
+          run: () => {
+            toReset.forEach(i => i.status = 'packed');
+            trip.is_return_mode = false;
+            if (idsToReset.length > 0) {
+              enqueueOp({ op: 'update', table: 'pack_trip_items', ids: idsToReset, payload: { status: 'packed' } });
+            }
+            enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { is_return_mode: false } });
+            render();
+          }
+        });
       };
 
       document.getElementById('btnArchiveTrip').onclick = () => {
@@ -1271,8 +1506,8 @@
         render();
       };
 
-      document.getElementById('btnDeleteTrip').onclick = () => {
-        if (!confirm('Opravdu smazat tuto cestu?')) return;
+      document.getElementById('btnDeleteTrip').onclick = async () => {
+        if (!await askConfirm(`Smazat cestu „${trip.title}“ včetně celého seznamu? Tohle nejde vrátit.`, { okText: 'Smazat', danger: true })) return;
         state.trips = state.trips.filter(t => t.id !== trip.id);
         state.allTripItems = state.allTripItems.filter(i => i.trip_id !== trip.id);
         enqueueOp({ op: 'delete', table: 'pack_trips', id: trip.id });
@@ -1280,6 +1515,62 @@
         showToast('Cesta smazána');
         render();
       };
+    }
+
+    // Seznam jako prostý text: přes systémové sdílení (WhatsApp, Messenger, mail…),
+    // jinak zkopírovat do schránky
+    function buildTripText(trip, onlyRemaining) {
+      const items = state.allTripItems.filter(i => i.trip_id === trip.id && i.status !== 'skipped')
+        .filter(i => !onlyRemaining || i.status !== 'packed');
+      const groups = new Map();
+      items.forEach(i => {
+        const k = i.is_task ? '⚡ Před odjezdem' : (i.category || 'Ostatní');
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(i);
+      });
+      const keys = Array.from(groups.keys()).sort((a, b) => a.startsWith('⚡') ? -1 : b.startsWith('⚡') ? 1 : a.localeCompare(b, 'cs'));
+      let out = `🧳 ${trip.title} (${trip.days} ${daysLabel(trip.days)})${onlyRemaining ? ' – zbývá sbalit' : ''}\n`;
+      keys.forEach(k => {
+        out += `\n${k.toUpperCase()}\n`;
+        groups.get(k).sort((a, b) => a.name.localeCompare(b.name, 'cs')).forEach(i => {
+          const mark = i.status === 'packed' ? '✅' : '⬜';
+          const qty = !i.is_task && i.quantity > 1 ? ` ${i.quantity}×` : '';
+          const note = i.status === 'to_buy' ? ' (koupit)' : i.status === 'to_wash' ? ' (vyprat)' : '';
+          out += `${mark} ${i.name}${qty}${note}\n`;
+        });
+      });
+      return out.trim();
+    }
+
+    function shareTrip(trip) {
+      openModal(`
+        <div class="modal-head">
+          <h3>Sdílet seznam</h3>
+          <button class="btn btn-ghost" onclick="closeModal()">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <button class="btn btn-primary btn-block" data-share="all">📋 Celý seznam</button>
+          <button class="btn btn-soft btn-block" data-share="remaining">⏳ Jen co zbývá sbalit</button>
+        </div>
+      `);
+      document.querySelectorAll('[data-share]').forEach(b => b.onclick = async () => {
+        const text = buildTripText(trip, b.dataset.share === 'remaining');
+        closeModal();
+        try {
+          if (navigator.share) {
+            await navigator.share({ title: trip.title, text });
+            return;
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return; // uživatel sdílení zavřel
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('Seznam zkopírován do schránky');
+        } catch {
+          showToast('Sdílení se nepodařilo');
+        }
+      });
     }
 
     function openEditTripModal(trip) {
@@ -1364,8 +1655,7 @@
         </div>` : ''}
         <div class="field">
           <label class="field-label">Kategorie</label>
-          <input type="text" id="editItemCat" value="${esc(item.category)}" list="catList" />
-          <datalist id="catList">${getAllCategories().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+          ${categoryFieldHtml('editItemCat', item.category)}
         </div>
         <div class="row" style="margin-top:16px;">
           <button class="btn btn-danger" id="delTripItemBtn">Smazat</button>
@@ -1385,20 +1675,36 @@
         const payload = {
           name: document.getElementById('editItemName').value.trim() || item.name,
           status: chosenStatus,
-          category: document.getElementById('editItemCat').value.trim() || 'Ostatní',
+          category: readCategory('editItemCat'),
           luggage_id: lugEl ? (lugEl.value || null) : null
         };
+        const before = { name: item.name, status: item.status, category: item.category, luggage_id: item.luggage_id };
         Object.assign(item, payload);
         enqueueOp({ op: 'update', table: 'pack_trip_items', id: item.id, payload });
         closeModal();
         render();
+        if (before.status !== payload.status && payload.status === 'skipped') {
+          showToast(`Tentokrát neberu: ${item.name}`, {
+            label: 'Vrátit',
+            run: () => {
+              Object.assign(item, before);
+              enqueueOp({ op: 'update', table: 'pack_trip_items', id: item.id, payload: before });
+              render();
+            }
+          });
+        }
       };
 
       document.getElementById('delTripItemBtn').onclick = () => {
-        state.allTripItems = state.allTripItems.filter(x => x.id !== item.id);
-        enqueueOp({ op: 'delete', table: 'pack_trip_items', id: item.id });
         closeModal();
-        render();
+        const idx = state.allTripItems.indexOf(item);
+        deleteWithUndo({
+          key: 'item:' + item.id,
+          message: `Smazáno: ${item.name}`,
+          remove: () => { state.allTripItems = state.allTripItems.filter(x => x.id !== item.id); saveLocalCache(); },
+          restore: () => { state.allTripItems.splice(Math.max(0, idx), 0, item); saveLocalCache(); },
+          ops: [{ op: 'delete', table: 'pack_trip_items', id: item.id }]
+        });
       };
     }
 
@@ -1419,8 +1725,7 @@
           <div class="row">
             <div class="field">
               <label class="field-label">Kategorie</label>
-              <input type="text" id="qaCat" value="Ostatní" list="catListQa" />
-              <datalist id="catListQa">${getAllCategories().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+              ${categoryFieldHtml('qaCat', 'Ostatní')}
             </div>
             <div class="field" style="max-width:90px;">
               <label class="field-label">Počet</label>
@@ -1446,7 +1751,7 @@
       document.getElementById('quickAddForm').onsubmit = (e) => {
         e.preventDefault();
         const name = document.getElementById('qaName').value.trim();
-        const category = document.getElementById('qaCat').value.trim() || 'Ostatní';
+        const category = readCategory('qaCat');
         const is_task = document.getElementById('qaTask').checked;
         const quantity = is_task ? 1 : Math.max(1, parseInt(document.getElementById('qaQty').value) || 1);
         const luggage_id = is_task ? null : (document.getElementById('qaLug').value || null);
@@ -1602,13 +1907,13 @@
         render();
       });
 
-      document.getElementById('generateTripBtn').onclick = () => {
+      document.getElementById('generateTripBtn').onclick = async () => {
         const finalDays = Math.max(1, parseInt(numEl.value) || state.draft.days || 1);
         state.draft.days = finalDays;
         const title = state.draft.title.trim() || `Cesta (${new Date().toLocaleDateString('cs-CZ')})`;
 
         if (state.activeTrip) {
-          if (!confirm(`Máš rozpracovanou cestu „${state.activeTrip.title}“. Přesunout ji do historie a založit novou?`)) return;
+          if (!await askConfirm(`Máš rozpracovanou cestu „${state.activeTrip.title}“. Přesunout ji do historie a založit novou?`, { okText: 'Založit novou' })) return;
           const oldId = state.activeTrip.id;
           state.activeTrip.is_active = false;
           enqueueOp({ op: 'update', table: 'pack_trips', id: oldId, payload: { is_active: false } });
@@ -1889,12 +2194,14 @@
       };
 
       document.getElementById('etgDelete').onclick = () => {
-        if (!confirm(`Smazat tag „${tag.name}“?`)) return;
-        state.tags = state.tags.filter(t => t.id !== tag.id);
-        enqueueOp({ op: 'delete', table: 'pack_tags', id: tag.id });
         closeModal();
-        showToast('Tag smazán');
-        render();
+        deleteWithUndo({
+          key: 'tag:' + tag.id,
+          message: `Tag „${tag.name}“ smazán`,
+          remove: () => { state.tags = state.tags.filter(t => t.id !== tag.id); saveLocalCache(); },
+          restore: () => { state.tags.push(tag); saveLocalCache(); },
+          ops: [{ op: 'delete', table: 'pack_tags', id: tag.id }]
+        });
       };
 
       document.getElementById('editTagForm').onsubmit = (e) => {
@@ -1936,12 +2243,14 @@
       `);
 
       document.getElementById('elDelete').onclick = () => {
-        if (!confirm(`Smazat zavazadlo „${lug.name}“?`)) return;
-        state.luggage = state.luggage.filter(l => l.id !== lug.id);
-        enqueueOp({ op: 'delete', table: 'pack_luggage', id: lug.id });
         closeModal();
-        showToast('Zavazadlo smazáno');
-        render();
+        deleteWithUndo({
+          key: 'lug:' + lug.id,
+          message: `Zavazadlo „${lug.name}“ smazáno`,
+          remove: () => { state.luggage = state.luggage.filter(l => l.id !== lug.id); saveLocalCache(); },
+          restore: () => { state.luggage.push(lug); saveLocalCache(); },
+          ops: [{ op: 'delete', table: 'pack_luggage', id: lug.id }]
+        });
       };
 
       document.getElementById('editLugForm').onsubmit = (e) => {
@@ -1982,8 +2291,7 @@
           </div>
           <div class="field">
             <label class="field-label">Kategorie</label>
-            <input type="text" id="ciCat" value="${esc(it.category)}" list="ciCatList" required />
-            <datalist id="ciCatList">${getAllCategories().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+            ${categoryFieldHtml('ciCat', it.category)}
           </div>
           <label class="checkbox-row">
             <input type="checkbox" id="ciTask" ${it.is_task ? 'checked' : ''} />
@@ -2054,12 +2362,14 @@
 
       if (existing) {
         document.getElementById('ciDeleteBtn').onclick = () => {
-          if (!confirm('Smazat položku z katalogu?')) return;
-          state.catalog = state.catalog.filter(c => c.id !== existing.id);
-          enqueueOp({ op: 'delete', table: 'pack_catalog', id: existing.id });
           closeModal();
-          showToast('Smazáno');
-          render();
+          deleteWithUndo({
+            key: 'cat:' + existing.id,
+            message: `Smazáno z katalogu: ${existing.name}`,
+            remove: () => { state.catalog = state.catalog.filter(c => c.id !== existing.id); saveLocalCache(); },
+            restore: () => { state.catalog.push(existing); saveLocalCache(); },
+            ops: [{ op: 'delete', table: 'pack_catalog', id: existing.id }]
+          });
         };
       }
 
@@ -2069,7 +2379,7 @@
         const washCapVal = document.getElementById('ciWashCap').value;
         const payload = {
           name: document.getElementById('ciName').value.trim(),
-          category: document.getElementById('ciCat').value.trim() || 'Ostatní',
+          category: readCategory('ciCat'),
           is_task,
           is_consumable: is_task ? false : document.getElementById('ciCons').checked,
           default_luggage_id: is_task ? null : (document.getElementById('ciLug').value || null),
@@ -2165,8 +2475,9 @@
         `);
       });
 
-      document.querySelectorAll('[data-del-hist]').forEach(b => b.onclick = () => {
-        if (!confirm('Smazat cestu z historie?')) return;
+      document.querySelectorAll('[data-del-hist]').forEach(b => b.onclick = async () => {
+        const ht = state.trips.find(x => x.id === b.dataset.delHist);
+        if (!await askConfirm(`Smazat cestu „${ht ? ht.title : ''}“ z historie? Tohle nejde vrátit.`, { okText: 'Smazat', danger: true })) return;
         const id = b.dataset.delHist;
         state.trips = state.trips.filter(t => t.id !== id);
         state.allTripItems = state.allTripItems.filter(i => i.trip_id !== id);
@@ -2230,7 +2541,8 @@
     };
 
     document.getElementById('logoutBtn').onclick = async () => {
-      if (getQueue().length > 0 && !confirm('Máš neodeslané offline změny. Opravdu se chceš odhlásit?')) return;
+      flushPendingDeletes();
+      if (getQueue().length > 0 && !await askConfirm('Máš neodeslané offline změny. Když se teď odhlásíš, ztratí se. Opravdu se odhlásit?', { okText: 'Odhlásit', danger: true })) return;
       localStorage.removeItem(CACHE_KEY);
       localStorage.removeItem(QUEUE_KEY);
       if (sb && navigator.onLine) await sb.auth.signOut();
@@ -2255,6 +2567,8 @@
       showToast('Offline režim – změny se ukládají lokálně');
     });
     document.addEventListener('visibilitychange', () => {
+      // Appka jde na pozadí -> čekající smazání hned odešleme, ať se neztratí
+      if (document.visibilityState === 'hidden') flushPendingDeletes();
       // Po návratu do appky odešleme čekající změny a dotáhneme novinky
       // (např. z jiného zařízení) – nejvýš jednou za 30 s.
       if (document.visibilityState === 'visible' && navigator.onLine && state.user) {
