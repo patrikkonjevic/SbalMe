@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sbalme-v3';
+const CACHE_NAME = 'sbalme-v5';
 const APP_SHELL = [
   './',
   './index.html',
