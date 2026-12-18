@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>SbalMě</title>
-  <meta name="theme-color" content="#10b981" />
+  <meta name="theme-color" content="#10b981" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b1512" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="manifest" href="manifest.json" />
@@ -33,6 +34,43 @@
       --purple-bg: #ede9fe;
       --radius: 14px;
       --shadow: 0 2px 10px rgba(6, 78, 59, 0.06);
+      --surface-dim: #f9fafb;
+      --danger-bg: #fee2e2;
+      --danger-text: #b91c1c;
+      --warn-text: #b45309;
+      --info-text: #1d4ed8;
+      --purple-text: #6d28d9;
+      --backdrop: rgba(6, 78, 59, 0.42);
+      color-scheme: light;
+    }
+
+    /* Tmavý režim – řídí se nastavením telefonu */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1512;
+        --surface: #13211c;
+        --surface-soft: #18302a;
+        --surface-dim: #0f1b17;
+        --border: #1f3b33;
+        --border-strong: #2a5146;
+        --primary: #10b981;
+        --primary-dark: #34d399;
+        --primary-light: #064e3b;
+        --text: #d1fae5;
+        --text-main: #e5e7eb;
+        --text-muted: #9ca3af;
+        --danger-bg: #3b1416;
+        --danger-text: #fca5a5;
+        --warn-bg: #3a2a0a;
+        --warn-text: #fcd34d;
+        --info-bg: #10213f;
+        --info-text: #93c5fd;
+        --purple-bg: #251a40;
+        --purple-text: #c4b5fd;
+        --backdrop: rgba(0, 0, 0, 0.6);
+        --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+        color-scheme: dark;
+      }
     }
 
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -111,7 +149,7 @@
     }
     .sync-pill {
       border: 1px solid var(--border-strong);
-      background: #fff;
+      background: var(--surface);
       color: var(--text);
       border-radius: 999px;
       padding: 4px 10px;
@@ -122,7 +160,7 @@
       align-items: center;
       gap: 5px;
     }
-    .sync-pill.offline { background: #fee2e2; border-color: #fecaca; color: #991b1b; }
+    .sync-pill.offline { background: var(--danger-bg); border-color: var(--danger-bg); color: var(--danger-text); }
     .sync-pill.pending { background: var(--warn-bg); border-color: #fde68a; color: #92400e; }
 
     .container {
@@ -159,17 +197,17 @@
     .btn-primary:hover { background: var(--primary-dark); }
     .btn-soft { background: var(--surface-soft); color: var(--text); border: 1px solid var(--border-strong); }
     .btn-ghost { background: transparent; color: var(--text-muted); padding: 6px 10px; }
-    .btn-danger { background: #fee2e2; color: #b91c1c; }
+    .btn-danger { background: var(--danger-bg); color: var(--danger-text); }
     .btn-block { width: 100%; }
     .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
 
-    input[type="text"], input[type="email"], input[type="password"], input[type="number"], select {
+    input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="date"], select {
       width: 100%;
       padding: 10px 12px;
       border: 1px solid var(--border-strong);
       border-radius: 10px;
       font-size: 15px;
-      background: #fff;
+      background: var(--surface);
       color: var(--text-main);
       outline: none;
     }
@@ -202,7 +240,7 @@
       width: 38px;
       height: 38px;
       border: none;
-      background: #fff;
+      background: var(--surface);
       border-radius: 9px;
       color: var(--text);
       font-size: 15px;
@@ -263,7 +301,7 @@
       cursor: pointer;
     }
     .segment button.active {
-      background: #fff;
+      background: var(--surface);
       box-shadow: 0 1px 4px rgba(0,0,0,0.08);
     }
 
@@ -305,7 +343,7 @@
       margin-bottom: 7px;
       box-shadow: 0 1px 4px rgba(6, 78, 59, 0.04);
     }
-    .item-row.packed { opacity: 0.58; background: #f9fafb; }
+    .item-row.packed { opacity: 0.58; background: var(--surface-dim); }
     .item-row.packed .item-name { text-decoration: line-through; color: var(--text-muted); }
 
     .check-btn {
@@ -314,7 +352,7 @@
       min-width: 26px;
       border-radius: 8px;
       border: 2px solid var(--primary);
-      background: #fff;
+      background: var(--surface);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -337,10 +375,10 @@
       background: var(--surface-soft);
       color: var(--text);
     }
-    .badge-buy { background: var(--warn-bg); color: #b45309; }
-    .badge-wash { background: var(--info-bg); color: #1d4ed8; }
-    .badge-task { background: var(--purple-bg); color: #6d28d9; }
-    .badge-skip { background: #f3f4f6; color: #6b7280; }
+    .badge-buy { background: var(--warn-bg); color: var(--warn-text); }
+    .badge-wash { background: var(--info-bg); color: var(--info-text); }
+    .badge-task { background: var(--purple-bg); color: var(--purple-text); }
+    .badge-skip { background: var(--surface-dim); color: var(--text-muted); }
 
     .qty-ctrl {
       display: flex;
@@ -355,7 +393,7 @@
       width: 26px;
       height: 26px;
       border: none;
-      background: #fff;
+      background: var(--surface);
       border-radius: 6px;
       font-weight: 800;
       color: var(--text);
@@ -408,7 +446,7 @@
       right: 0;
       bottom: 0;
       z-index: 40;
-      background: #fff;
+      background: var(--surface);
       border-top: 1px solid var(--border);
       display: flex;
       padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
@@ -435,7 +473,7 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(6, 78, 59, 0.42);
+      background: var(--backdrop);
       z-index: 100;
       display: flex;
       align-items: flex-end;
@@ -446,7 +484,7 @@
       max-width: 560px;
       max-height: 90vh;
       overflow-y: auto;
-      background: #fff;
+      background: var(--surface);
       border-radius: 20px 20px 0 0;
       padding: 18px 16px calc(20px + env(safe-area-inset-bottom));
       animation: slideUp 0.18s ease-out;
@@ -525,12 +563,35 @@
       padding: 11px 12px;
       border: 1px solid var(--border-strong);
       border-radius: 10px;
-      background: #fff;
+      background: var(--surface);
       outline: none;
     }
     input[type="search"]:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15); }
     .item-row { cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; }
     .item-row:active { transform: scale(0.99); }
+    .reminder {
+      display: block;
+      width: 100%;
+      text-align: left;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--warn-bg);
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .group-header.collapsible { cursor: pointer; }
+    .group-header.done-collapsed {
+      background: var(--surface-dim);
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin: 8px 0;
+      color: var(--text-muted);
+    }
     .lug-progress { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
     .lug-chip {
       border: 1px solid var(--border);
@@ -547,7 +608,7 @@
     .confirm-box {
       width: 100%;
       max-width: 380px;
-      background: #fff;
+      background: var(--surface);
       border-radius: 18px;
       padding: 20px 18px 16px;
       animation: slideUp 0.15s ease-out;
@@ -555,6 +616,14 @@
     .confirm-box p { margin: 0 0 18px; font-size: 15px; line-height: 1.45; color: var(--text); font-weight: 600; }
     .confirm-box .row { display: flex; gap: 10px; }
     .confirm-box .row .btn { flex: 1; padding: 12px; }
+    @media (prefers-color-scheme: dark) {
+      .topbar { background: rgba(11, 21, 18, 0.9); }
+      .toast { background: #e5e7eb; color: #0b1512; }
+      .toast-action { color: #047857; }
+      .item-row.packed { opacity: 0.5; }
+      .fab { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+      .bottom-nav { box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.4); }
+    }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -639,8 +708,9 @@
       tab: 'pack',
       catalogSubTab: 'items',
       packView: 'category',
-      packFilter: 'all',
+      packFilter: (() => { try { return localStorage.getItem('sbalme_pack_filter') || 'all'; } catch { return 'all'; } })(),
       packSearch: '',
+      expandedDone: new Set(),
       catalogSearch: '',
       isSignUp: false,
       isSyncing: false,
@@ -655,6 +725,7 @@
 
       draft: {
         title: '',
+        departure_date: '',
         days: 4,
         can_wash: false,
         tag_ids: [],
@@ -770,7 +841,32 @@
       if (navigator.onLine) syncQueue(false);
     }
 
+    // Když v databázi ještě chybí sloupec departure_date, uložíme zbytek
+    // bez něj, místo aby celá změna selhala.
+    function isMissingDepartureCol(err) {
+      return String(err?.message || '').includes('departure_date');
+    }
+    function stripDeparture(payload) {
+      if (Array.isArray(payload)) return payload.map(stripDeparture);
+      const { departure_date, ...rest } = payload || {};
+      return rest;
+    }
+
     async function executeOp(op) {
+      try {
+        await executeOpRaw(op);
+      } catch (err) {
+        if (!isMissingDepartureCol(err)) throw err;
+        console.warn('Sloupec departure_date v DB chybí – ukládám bez data odjezdu');
+        if (op.op === 'create_trip') await executeOpRaw({ ...op, trip: stripDeparture(op.trip) });
+        else if (op.payload) {
+          const payload = stripDeparture(op.payload);
+          if (Object.keys(payload).length > 0) await executeOpRaw({ ...op, payload });
+        } else throw err;
+      }
+    }
+
+    async function executeOpRaw(op) {
       if (!sb) throw new Error('offline');
       if (op.op === 'insert') {
         const { error } = await sb.from(op.table).insert(op.payload);
@@ -950,6 +1046,32 @@
     }
     function flushPendingDeletes() {
       Array.from(pendingDeletes.values()).forEach(p => { clearTimeout(p.timer); p.commit(); });
+    }
+
+    // Datum odjezdu: "27. 12." + odpočet
+    function todayIso() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    function daysUntil(iso) {
+      if (!iso) return null;
+      const [y, m, d] = iso.split('-').map(Number);
+      const t = new Date(); t.setHours(0, 0, 0, 0);
+      return Math.round((new Date(y, m - 1, d) - t) / 86400000);
+    }
+    function formatDeparture(iso) {
+      if (!iso) return '';
+      const [y, m, d] = iso.split('-').map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString('cs-CZ', { weekday: 'short', day: 'numeric', month: 'numeric' });
+    }
+    function countdownLabel(trip) {
+      const n = daysUntil(trip.departure_date);
+      if (n === null) return '';
+      if (n > 1) return `za ${n} ${n <= 4 ? 'dny' : 'dní'}`;
+      if (n === 1) return 'zítra';
+      if (n === 0) return 'dnes';
+      if (-n < (trip.days || 1)) return 'na cestě';
+      return 'proběhlo';
     }
 
     function haptic(ms = 12) {
@@ -1232,6 +1354,22 @@
         .sort((a, b) => a.localeCompare(b, 'cs'))
         .map(n => `<span class="badge">${esc(n)}</span>`).join('');
 
+      // Připomínka před odjezdem: co je potřeba udělat / koupit / vyprat
+      let reminderHtml = '';
+      const untilDep = daysUntil(trip.departure_date);
+      if (untilDep !== null && untilDep >= 0 && untilDep <= 3 && !trip.is_return_mode) {
+        const tasks = activePool.filter(i => i.is_task && i.status !== 'packed').length;
+        const toBuy = activePool.filter(i => i.status === 'to_buy').length;
+        const toWash = activePool.filter(i => i.status === 'to_wash').length;
+        const parts = [];
+        if (tasks) parts.push(`⚡ ${tasks} ${tasks === 1 ? 'úkol' : tasks <= 4 ? 'úkoly' : 'úkolů'}`);
+        if (toBuy) parts.push(`🛒 ${toBuy} koupit`);
+        if (toWash) parts.push(`🫧 ${toWash} vyprat`);
+        if (parts.length) {
+          reminderHtml = `<button class="reminder" data-filter="prep">⏰ Odjezd ${countdownLabel(trip)}: ${parts.join(' · ')}</button>`;
+        }
+      }
+
       // Postup po zavazadlech (bez úkolů a vynechaných věcí)
       const lugStats = new Map();
       activePool.filter(i => !i.is_task).forEach(i => {
@@ -1260,13 +1398,14 @@
                 ${trip.is_return_mode ? `<span class="badge badge-wash">🏠 Zpátky domů</span>` : ''}
               </div>
               <div style="font-size:13px;color:var(--text-muted);margin-top:3px;">
-                ${trip.days} ${daysLabel(trip.days)} ${trip.can_wash ? '• 🧺 Pračka' : ''}
+                ${trip.departure_date ? `📅 ${esc(formatDeparture(trip.departure_date))} <strong style="color:var(--primary-dark);">${countdownLabel(trip)}</strong> • ` : ''}${trip.days} ${daysLabel(trip.days)} ${trip.can_wash ? '• 🧺 Pračka' : ''}
               </div>
             </div>
             <button class="btn btn-soft btn-sm" id="tripMenuBtn">⚙️ Cesta</button>
           </div>
 
           ${tripTagChips ? `<div class="chips" style="margin-top:8px;">${tripTagChips}</div>` : ''}
+          ${reminderHtml}
 
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
           <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:var(--text);">
@@ -1284,7 +1423,7 @@
         <div class="chips" style="margin-bottom:8px;">
           <button class="chip chip-sm ${state.packFilter === 'all' ? 'active' : ''}" data-filter="all">Vše (${totalCount})</button>
           <button class="chip chip-sm ${state.packFilter === 'todo' ? 'active' : ''}" data-filter="todo">Zbývá (${totalCount - packedCount})</button>
-          <button class="chip chip-sm ${state.packFilter === 'prep' ? 'active' : ''}" data-filter="prep">Koupit / Vyprat</button>
+          <button class="chip chip-sm ${state.packFilter === 'prep' ? 'active' : ''}" data-filter="prep">Připravit</button>
           <button class="chip chip-sm ${state.packFilter === 'skipped' ? 'active' : ''}" data-filter="skipped">Neberu (${state.activeItems.length - totalCount})</button>
         </div>
 
@@ -1301,7 +1440,7 @@
       const filtered = state.activeItems.filter(i => {
         if (state.packFilter === 'all') return i.status !== 'skipped';
         if (state.packFilter === 'todo') return i.status === 'todo' || i.status === 'to_buy' || i.status === 'to_wash';
-        if (state.packFilter === 'prep') return i.status === 'to_buy' || i.status === 'to_wash';
+        if (state.packFilter === 'prep') return i.status === 'to_buy' || i.status === 'to_wash' || (i.is_task && i.status === 'todo');
         if (state.packFilter === 'skipped') return i.status === 'skipped';
         return true;
       }).filter(i => !q || normalize(i.name).includes(q) || normalize(i.category).includes(q));
@@ -1331,9 +1470,20 @@
         sortedKeys.forEach(key => {
           const items = groups.get(key);
           const doneInGroup = items.filter(x => x.status === 'packed').length;
+          // Celá sbalená skupina se schová do jednoho řádku (při hledání ne)
+          const allDone = doneInGroup === items.length && state.packFilter === 'all';
+          const collapsed = allDone && !q && !state.expandedDone.has(key);
+          if (collapsed) {
+            listHtml += `
+              <div class="group-header collapsible done-collapsed" data-group-key="${esc(key)}">
+                <span>▸ ${esc(key)}</span>
+                <span style="font-weight:700;">✓ ${doneInGroup}/${items.length}</span>
+              </div>`;
+            return;
+          }
           listHtml += `
-            <div class="group-header">
-              <span>${esc(key)}</span>
+            <div class="group-header ${allDone && !q ? 'collapsible' : ''}" ${allDone && !q ? `data-group-key="${esc(key)}"` : ''}>
+              <span>${allDone && !q ? '▾ ' : ''}${esc(key)}</span>
               <span style="color:var(--text-muted);font-weight:600;">${doneInGroup}/${items.length}</span>
             </div>`;
           items.forEach(item => {
@@ -1381,6 +1531,7 @@
       });
       document.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => {
         state.packFilter = b.dataset.filter;
+        try { localStorage.setItem('sbalme_pack_filter', state.packFilter); } catch {}
         render();
       });
 
@@ -1404,6 +1555,14 @@
     }
 
     function bindPackListEvents() {
+      document.querySelectorAll('[data-group-key]').forEach(h => h.onclick = () => {
+        const k = h.dataset.groupKey;
+        if (state.expandedDone.has(k)) state.expandedDone.delete(k);
+        else state.expandedDone.add(k);
+        document.getElementById('packList').innerHTML = renderPackListHtml();
+        bindPackListEvents();
+      });
+
       // Ťuknutí kamkoliv na řádek = odškrtnout (kromě tlačítek počtu a menu)
       document.querySelectorAll('[data-row-id]').forEach(row => {
         row.onclick = (e) => {
@@ -1585,6 +1744,10 @@
             <input type="text" id="etTitle" value="${esc(trip.title)}" required />
           </div>
           <div class="field">
+            <label class="field-label">Datum odjezdu</label>
+            <input type="date" id="etDeparture" value="${esc(trip.departure_date || '')}" />
+          </div>
+          <div class="field">
             <label class="field-label">Délka pobytu (dny)</label>
             <div class="stepper">
               <button type="button" id="etDaysDec">▼</button>
@@ -1617,8 +1780,9 @@
         const title = document.getElementById('etTitle').value.trim() || trip.title;
         const days = Math.max(1, parseInt(dInput.value) || 1);
         const can_wash = document.getElementById('etWash').checked;
-        Object.assign(trip, { title, days, can_wash });
-        enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { title, days, can_wash } });
+        const departure_date = document.getElementById('etDeparture').value || null;
+        Object.assign(trip, { title, days, can_wash, departure_date });
+        enqueueOp({ op: 'update', table: 'pack_trips', id: trip.id, payload: { title, days, can_wash, departure_date } });
         closeModal();
         showToast('Cesta upravena');
         render();
@@ -1826,6 +1990,10 @@
             <input type="text" id="newTitle" value="${esc(d.title)}" placeholder="Např. Itálie u moře, Víkend na horách..." />
           </div>
           <div class="field">
+            <label class="field-label">Datum odjezdu (nepovinné)</label>
+            <input type="date" id="newDeparture" value="${esc(d.departure_date || '')}" min="${todayIso()}" />
+          </div>
+          <div class="field">
             <label class="field-label">Délka pobytu</label>
             <div style="display:flex;align-items:center;gap:10px;">
               <div class="stepper">
@@ -1865,6 +2033,8 @@
       const washEl = document.getElementById('newWash');
 
       titleEl.oninput = () => state.draft.title = titleEl.value;
+      const depEl = document.getElementById('newDeparture');
+      depEl.onchange = () => state.draft.departure_date = depEl.value;
 
       const setDays = (v, updateInput = true) => {
         const clamped = Math.min(180, Math.max(1, v));
@@ -1923,6 +2093,7 @@
         const newTrip = {
           id: newTripId,
           title,
+          departure_date: state.draft.departure_date || null,
           days: finalDays,
           can_wash: state.draft.can_wash,
           selected_tag_ids: [...state.draft.tag_ids],
@@ -1955,6 +2126,7 @@
         enqueueOp({ op: 'create_trip', trip: newTrip, items: newRows });
 
         state.draft.title = '';
+        state.draft.departure_date = '';
         state.tab = 'pack';
         showToast(`Seznam vytvořen (${matched.length} položek)`);
         render();
@@ -2415,7 +2587,9 @@
       }
 
       return archived.map(t => {
-        const dt = new Date(t.created_at).toLocaleDateString('cs-CZ');
+        const dt = t.departure_date
+          ? '📅 ' + formatDeparture(t.departure_date)
+          : new Date(t.created_at).toLocaleDateString('cs-CZ');
         const tags = (t.selected_tag_ids || []).map(id => getTagName(id)).filter(Boolean)
           .sort((a, b) => a.localeCompare(b, 'cs'))
           .map(n => `<span class="badge">${esc(n)}</span>`).join('');
@@ -2443,6 +2617,7 @@
         if (!t) return;
         state.draft = {
           title: t.title,
+          departure_date: '',
           days: t.days,
           can_wash: t.can_wash,
           tag_ids: [...(t.selected_tag_ids || [])],
